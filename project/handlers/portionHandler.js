@@ -14,6 +14,14 @@ const { createPortionResultFlex } = require('../flex/templates');
 
 // เก็บสถานะการสนทนาคำนวณอาหารของผู้ใช้แต่ละคน (userId -> { step, petType, weightKg, lifeStage })
 const portionSessions = new Map();
+const MAX_PORTION_SESSIONS = 5000;
+
+function setBoundedSession(userId, session) {
+  if (!portionSessions.has(userId) && portionSessions.size >= MAX_PORTION_SESSIONS) {
+    portionSessions.delete(portionSessions.keys().next().value);
+  }
+  portionSessions.set(userId, session);
+}
 
 // คีย์เวิร์ดเริ่มต้นโหมดคำนวณปริมาณอาหาร
 const PORTION_TRIGGER_KEYWORDS = [
@@ -87,20 +95,20 @@ function extractWeightKg(text, allowBareNumber = false) {
 function askPetTypeForPortion() {
   return {
     type: 'text',
-    text: '⚖️ มาคำนวณปริมาณอาหารต่อวันให้น้องกันครับ!\n\nขั้นแรก อยากคำนวณให้น้องหมาหรือน้องแมวครับ? จิ้มปุ่มด้านล่างได้เลย 👇',
+    text: 'มาคำนวณปริมาณอาหารต่อวันให้น้องกันครับ\n\nขั้นแรก อยากคำนวณให้น้องหมาหรือน้องแมวครับ? เลือกด้านล่างได้เลย',
     quickReply: {
       items: [
         {
           type: 'action',
-          action: { type: 'message', label: '🐶 น้องหมา', text: 'คำนวณให้น้องหมา' }
+          action: { type: 'message', label: 'น้องหมา', text: 'คำนวณให้น้องหมา' }
         },
         {
           type: 'action',
-          action: { type: 'message', label: '🐱 น้องแมว', text: 'คำนวณให้น้องแมว' }
+          action: { type: 'message', label: 'น้องแมว', text: 'คำนวณให้น้องแมว' }
         },
         {
           type: 'action',
-          action: { type: 'message', label: '❌ ยกเลิก', text: 'ยกเลิกคำนวณ' }
+          action: { type: 'message', label: 'ยกเลิก', text: 'ยกเลิกคำนวณ' }
         }
       ]
     }
@@ -113,21 +121,21 @@ function askPetTypeForPortion() {
  */
 function askWeightForPortion(petType) {
   const isDog = petType === 'dog';
-  const petName = isDog ? 'น้องหมา 🐶' : 'น้องแมว 🐱';
+  const petName = isDog ? 'น้องหมา' : 'น้องแมว';
   const sampleWeights = isDog ? ['3 กก.', '5 กก.', '10 กก.', '20 กก.'] : ['2 กก.', '3.5 กก.', '4.5 กก.', '6 กก.'];
 
   return {
     type: 'text',
-    text: `ตอนนี้${petName}หนักประมาณกี่กิโลกรัม (กก.) ครับ? ⚖️\n(พิมพ์ตัวเลขเช่น "4.5" หรือกดเลือกน้ำหนักด้านล่างได้เลยครับ)`,
+    text: `ตอนนี้${petName}หนักประมาณกี่กิโลกรัม (กก.) ครับ?\n(พิมพ์ตัวเลขเช่น "4.5" หรือกดเลือกน้ำหนักด้านล่างได้เลยครับ)`,
     quickReply: {
       items: [
         ...sampleWeights.map(w => ({
           type: 'action',
-          action: { type: 'message', label: `⚖️ ${w}`, text: w }
+          action: { type: 'message', label: w, text: w }
         })),
         {
           type: 'action',
-          action: { type: 'message', label: '❌ ยกเลิก', text: 'ยกเลิกคำนวณ' }
+          action: { type: 'message', label: 'ยกเลิก', text: 'ยกเลิกคำนวณ' }
         }
       ]
     }
@@ -141,12 +149,12 @@ function askWeightForPortion(petType) {
  */
 function askLifeStageForPortion(petType, weightKg) {
   const isDog = petType === 'dog';
-  const petName = isDog ? 'น้องหมา 🐶' : 'น้องแมว 🐱';
-  const babyLabel = isDog ? '🐣 ลูกหมา (< 1 ปี)' : '🐣 ลูกแมว (< 1 ปี)';
+  const petName = isDog ? 'น้องหมา' : 'น้องแมว';
+  const babyLabel = isDog ? 'ลูกหมา (< 1 ปี)' : 'ลูกแมว (< 1 ปี)';
 
   return {
     type: 'text',
-    text: `รับทราบครับ! ${petName} หนัก ${weightKg} กก. ✨\n\nขั้นตอนสุดท้าย น้องอยู่ในช่วงวัยไหนครับ? กดเลือกด้านล่างได้เลย 👇`,
+    text: `รับทราบครับ ${petName} หนัก ${weightKg} กก.\n\nขั้นตอนสุดท้าย น้องอยู่ในช่วงวัยไหนครับ? กดเลือกด้านล่างได้เลย`,
     quickReply: {
       items: [
         {
@@ -155,15 +163,15 @@ function askLifeStageForPortion(petType, weightKg) {
         },
         {
           type: 'action',
-          action: { type: 'message', label: '🐕 โตเต็มวัย (1-7 ปี)', text: 'วัย: โตเต็มวัย' }
+          action: { type: 'message', label: 'โตเต็มวัย (1-7 ปี)', text: 'วัย: โตเต็มวัย' }
         },
         {
           type: 'action',
-          action: { type: 'message', label: '🧓 สูงวัย (7 ปีขึ้นไป)', text: 'วัย: สูงวัย' }
+          action: { type: 'message', label: 'สูงวัย (7 ปีขึ้นไป)', text: 'วัย: สูงวัย' }
         },
         {
           type: 'action',
-          action: { type: 'message', label: '❌ ยกเลิก', text: 'ยกเลิกคำนวณ' }
+          action: { type: 'message', label: 'ยกเลิก', text: 'ยกเลิกคำนวณ' }
         }
       ]
     }
@@ -187,7 +195,7 @@ function handlePortionCommand(text, userId, userPetMemory = null) {
     portionSessions.delete(userId);
     return {
       type: 'text',
-      text: 'ยกเลิกการคำนวณปริมาณอาหารเรียบร้อยครับ 🐾 หากอยากเช็คความปลอดภัยของอาหารชิ้นไหน พิมพ์ชื่ออาหารถามผมได้เลยนะ!'
+      text: 'ยกเลิกการคำนวณปริมาณอาหารเรียบร้อยครับ หากอยากเช็คความปลอดภัยของอาหารชิ้นไหน พิมพ์ชื่ออาหารถามผมได้เลยนะ'
     };
   }
 
@@ -204,7 +212,7 @@ function handlePortionCommand(text, userId, userPetMemory = null) {
 
   // กรณีเริ่มคำนวณใหม่ ("คำนวณอาหารใหม่" หรือกดปุ่มเริ่มใหม่)
   if (lower.includes('คำนวณอาหารใหม่')) {
-    portionSessions.set(userId, {
+    setBoundedSession(userId, {
       petType: userPetMemory && userPetMemory.has(userId) ? userPetMemory.get(userId) : null,
       weightKg: null,
       lifeStage: null
@@ -246,10 +254,10 @@ function handlePortionCommand(text, userId, userPetMemory = null) {
     detectedWeight === null;
 
   if ((hasActiveSession || isTriggerWord) && invalidNumberAttempt) {
-    portionSessions.set(userId, session);
+    setBoundedSession(userId, session);
     return {
       type: 'text',
-      text: '⚠️ น้ำหนักต้องอยู่ระหว่าง 0.1 ถึง 120 กิโลกรัม (กก.) นะครับ รบกวนพิมพ์น้ำหนักของน้องใหม่อีกครั้ง เช่น "4.5" หรือ "10 กก." ครับ ⚖️🐾'
+      text: 'น้ำหนักต้องอยู่ระหว่าง 0.1 ถึง 120 กิโลกรัม (กก.) นะครับ รบกวนพิมพ์น้ำหนักของน้องใหม่อีกครั้ง เช่น "4.5" หรือ "10 กก." ครับ'
     };
   }
 
@@ -261,7 +269,7 @@ function handlePortionCommand(text, userId, userPetMemory = null) {
   }
 
   // บันทึกสถานะล่าสุดลง Session
-  portionSessions.set(userId, session);
+  setBoundedSession(userId, session);
 
   // ตรวจสอบว่ายังขาดข้อมูลตัวไหน ให้ถามตัวนั้นตามลำดับ
   if (!session.petType) {

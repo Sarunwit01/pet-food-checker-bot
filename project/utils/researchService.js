@@ -51,9 +51,9 @@ function consensusOf(statuses) {
  * ดึงผลลัพธ์จาก DuckDuckGo Lite เพื่อสกัดโดเมนเว็บไซต์สัตวแพทย์/สัตว์เลี้ยงจริงอย่างน้อย 5 แหล่ง
  */
 async function fetchDuckDuckGoResults(query) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
     const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
@@ -95,6 +95,7 @@ async function fetchDuckDuckGoResults(query) {
     }
     return results;
   } catch (err) {
+    clearTimeout(timer);
     console.warn('⚠️ DuckDuckGo search fallback failed:', err.message);
     return [];
   }
@@ -138,12 +139,17 @@ async function callSearchModel(prompt, apiKey, foodName) {
     }
   }
 
-  // ขั้นที่ 2: หากโควตา Google Search Tool ของ Gemini เต็ม (429) ให้ค้นเว็บจริงผ่าน DuckDuckGo แล้วส่งผลลัพธ์จากเว็บจริง >= 5 แหล่งให้ Gemini วิเคราะห์และตรวจสอบความตรงกัน
-  const webResults = await fetchDuckDuckGoResults(`is ${foodName} safe for dogs and cats veterinary`);
-  if (webResults.length < MIN_SOURCES) {
-    const moreResults = await fetchDuckDuckGoResults(`${foodName} สุนัข แมว กินได้ไหม อันตรายไหม`);
-    for (const r of moreResults) {
-      if (!webResults.some(w => w.site === r.site)) webResults.push(r);
+  // ขั้นที่ 2: หากโควตา Google Search Tool ของ Gemini เต็ม (429) ให้ค้นเว็บจริงผ่าน DuckDuckGo แบบขนาน (EN + TH) แล้วส่งผลลัพธ์ >= 5 แหล่งให้ Gemini วิเคราะห์
+  const [enResults, thResults] = await Promise.all([
+    fetchDuckDuckGoResults(`is ${foodName} safe for dogs and cats veterinary`),
+    fetchDuckDuckGoResults(`${foodName} สุนัข แมว กินได้ไหม อันตรายไหม`)
+  ]);
+  const webResults = [...enResults];
+  const seenSites = new Set(enResults.map(r => r.site));
+  for (const r of thResults) {
+    if (!seenSites.has(r.site)) {
+      seenSites.add(r.site);
+      webResults.push(r);
     }
   }
   if (webResults.length < MIN_SOURCES) return null;
@@ -206,6 +212,7 @@ List at least ${MIN_SOURCES} distinct veterinary/pet websites found in search re
   let parsed;
   try {
     const m = result.text.match(/\{[\s\S]*\}/);
+    if (!m) return { ok: false, reason: 'bad_json' };
     parsed = JSON.parse(m[0]);
   } catch {
     return { ok: false, reason: 'bad_json' };

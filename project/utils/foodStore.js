@@ -10,34 +10,48 @@ const path = require('path');
 const baseFoods = require('../data/foods.json');
 const LEARNED_PATH = path.join(__dirname, '..', 'data', 'learned_foods.json');
 
+let learnedCache = null;
+
 function loadLearned() {
+  if (learnedCache !== null) return learnedCache;
   try {
-    if (!fs.existsSync(LEARNED_PATH)) return [];
+    if (!fs.existsSync(LEARNED_PATH)) {
+      learnedCache = [];
+      return learnedCache;
+    }
     const data = JSON.parse(fs.readFileSync(LEARNED_PATH, 'utf8'));
-    return Array.isArray(data) ? data : [];
+    learnedCache = Array.isArray(data) ? data : [];
+    return learnedCache;
   } catch (err) {
     console.error('⚠️ อ่าน learned_foods.json ไม่สำเร็จ:', err.message);
-    return [];
+    learnedCache = [];
+    return learnedCache;
   }
 }
 
 const foods = [...baseFoods, ...loadLearned()];
 
-// ---------- Supabase (?????????????) ----------
-// ????? learned_foods (id text primary key, data jsonb) ?? supabase_setup.sql
+// ---------- Supabase (ฐานข้อมูลเสริมบนคลาวด์) ----------
+// ตาราง learned_foods (id text primary key, data jsonb) ตาม supabase_setup.sql
 const SB_URL = (process.env.SUPABASE_URL || '').trim().replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
 const SB_KEY = process.env.SUPABASE_KEY || '';
 const supabaseEnabled = Boolean(SB_URL && SB_KEY);
+const SUPABASE_TIMEOUT_MS = 4000;
 
 function sbHeaders(extra = {}) {
   return { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', ...extra };
 }
 
-/** ??????????????????????????? Supabase ??????????????? (??????????????????????????) */
+/** โหลดข้อมูลอาหารที่เรียนรู้เพิ่มเติมจาก Supabase ตอนเริ่มต้นระบบ (ไม่บล็อกการทำงานหลักหากล่ม) */
 async function loadFromSupabase() {
   if (!supabaseEnabled) return 0;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SUPABASE_TIMEOUT_MS);
   try {
-    const res = await fetch(`${SB_URL}/rest/v1/learned_foods?select=data`, { headers: sbHeaders() });
+    const res = await fetch(`${SB_URL}/rest/v1/learned_foods?select=data`, {
+      headers: sbHeaders(),
+      signal: controller.signal
+    });
     if (!res.ok) throw new Error(`status ${res.status}: ${(await res.text()).slice(0, 150)}`);
     const rows = await res.json();
     let added = 0;
@@ -47,50 +61,58 @@ async function loadFromSupabase() {
         added++;
       }
     }
-    console.log(`??? ????????????? Supabase ${added} ??????`);
+    console.log(`☁️ โหลดข้อมูลอาหารจาก Supabase สำเร็จ ${added} รายการ`);
     return added;
   } catch (err) {
-    console.error('?? ???? Supabase ?????????:', err.message);
+    console.error('⚠️ โหลดข้อมูล Supabase ไม่สำเร็จ:', err.message);
     return 0;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 async function saveToSupabase(entry) {
   if (!supabaseEnabled) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SUPABASE_TIMEOUT_MS);
   try {
     const res = await fetch(`${SB_URL}/rest/v1/learned_foods?on_conflict=id`, {
       method: 'POST',
       headers: sbHeaders({ Prefer: 'resolution=merge-duplicates,return=minimal' }),
-      body: JSON.stringify({ id: entry.id, data: entry })
+      body: JSON.stringify({ id: entry.id, data: entry }),
+      signal: controller.signal
     });
     if (!res.ok) throw new Error(`status ${res.status}: ${(await res.text()).slice(0, 150)}`);
     return true;
   } catch (err) {
-    console.error('?? ?????? Supabase ?????????:', err.message);
+    console.error('⚠️ บันทึกลง Supabase ไม่สำเร็จ:', err.message);
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 const ready = loadFromSupabase();
 
 /**
- * ?????????????? AI ?????????????????????? (Supabase ????????????? + ????????? + ???????????)
- * @returns {Promise<boolean>} false ????? id ???????????
+ * บันทึกอาหารใหม่ที่ AI ค้นคว้าได้ลงฐานข้อมูล (Supabase หรือไฟล์ในเครื่อง + อัปเดตหน่วยความจำ)
+ * @returns {Promise<boolean>} false หากมี id นี้อยู่แล้ว
  */
 async function addLearnedFood(entry) {
   await ready;
   if (foods.some(f => f.id === entry.id)) return false;
   foods.push(entry);
 
-  if (!(await saveToSupabase(entry))) {
-    const learned = loadLearned();
+  const learned = loadLearned();
+  if (!learned.some(f => f.id === entry.id)) {
     learned.push(entry);
     try {
       fs.writeFileSync(LEARNED_PATH, JSON.stringify(learned, null, 2), 'utf8');
     } catch (err) {
-      console.error('?? ????? learned_foods.json ?????????:', err.message);
+      console.error('⚠️ บันทึก learned_foods.json ไม่สำเร็จ:', err.message);
     }
   }
+  await saveToSupabase(entry);
   return true;
 }
 

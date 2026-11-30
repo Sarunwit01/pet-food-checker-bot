@@ -20,7 +20,10 @@ function pickNaturalText(list) {
  */
 function createFoodResultFlex(food, petType, aiOptions = {}) {
   const isDog = petType === 'dog';
-  const petName = isDog ? 'น้องหมา 🐶' : 'น้องแมว 🐱';
+  const basePetName = isDog ? 'น้องหมา' : 'น้องแมว';
+  const customName = aiOptions && aiOptions.customPetName ? String(aiOptions.customPetName).trim() : '';
+  const petName = customName ? `${basePetName} "${customName}"` : basePetName;
+  const callName = customName ? `น้อง "${customName}"` : 'น้อง';
   const petData = isDog ? food.dog : food.cat;
   const triggeredAllergies = Array.isArray(aiOptions.triggeredAllergies) ? aiOptions.triggeredAllergies : [];
   const hasAllergyWarning = triggeredAllergies.length > 0;
@@ -50,7 +53,7 @@ function createFoodResultFlex(food, petType, aiOptions = {}) {
   }
 
   // ปุ่มสลับดูสัตว์อีกชนิดแบบภาษาพูดเป็นกันเอง
-  const switchLabel = isDog ? '🐱 แล้วถ้าน้องแมวล่ะ กินได้ไหม?' : '🐶 แล้วถ้าน้องหมาล่ะ กินได้ไหม?';
+  const switchLabel = isDog ? 'แล้วถ้าน้องแมวล่ะ กินได้ไหม?' : 'แล้วถ้าน้องหมาล่ะ กินได้ไหม?';
   const switchText = isDog ? `แมว: ${food.name}` : `หมา: ${food.name}`;
 
   // สร้างเนื้อหาส่วน Body
@@ -71,7 +74,7 @@ function createFoodResultFlex(food, petType, aiOptions = {}) {
       contents: [
         {
           type: 'text',
-          text: `🚨 คำเตือนพิเศษ: น้องมีประวัติแพ้ ${allergyNames}!`,
+          text: `คำเตือนพิเศษ: ${callName}${customName ? ' ' : ''}มีประวัติแพ้ ${allergyNames}!`,
           weight: 'bold',
           size: 'sm',
           color: '#b71c1c',
@@ -79,7 +82,7 @@ function createFoodResultFlex(food, petType, aiOptions = {}) {
         },
         {
           type: 'text',
-          text: `ถึงอาหารนี้สัตว์เลี้ยงทั่วไปอาจจะกินได้ แต่ใน "${food.name}" มีส่วนประกอบของ ${allergyNames} จึงไม่ควรให้น้องกินเด็ดขาดเลยนะครับ!`,
+          text: `ถึงอาหารนี้สัตว์เลี้ยงทั่วไปอาจจะกินได้ แต่ใน "${food.name}" มีส่วนประกอบของ ${allergyNames} จึงไม่ควรให้${callName}กินเด็ดขาดเลยนะครับ`,
           size: 'xs',
           color: '#856404',
           wrap: true
@@ -116,7 +119,7 @@ function createFoodResultFlex(food, petType, aiOptions = {}) {
       contents: [
         {
           type: 'text',
-          text: '💡 ข้อมูลทั่วไปสำหรับสัตว์เลี้ยง:',
+          text: 'ข้อมูลทั่วไปสำหรับสัตว์เลี้ยง:',
           weight: 'bold',
           size: 'sm',
           color: '#333333'
@@ -145,7 +148,7 @@ function createFoodResultFlex(food, petType, aiOptions = {}) {
       contents: [
         {
           type: 'text',
-          text: '✨ คำแนะนำเพิ่มเติมให้น้อง:',
+          text: 'คำแนะนำเพิ่มเติมให้น้อง:',
           weight: 'bold',
           size: 'xs',
           color: '#0056b3'
@@ -174,14 +177,14 @@ function createFoodResultFlex(food, petType, aiOptions = {}) {
       contents: [
         {
           type: 'text',
-          text: `📚 อ้างอิงจาก: ${food.source || 'คู่มือสัตวแพทย์'}`,
+          text: `อ้างอิงจาก: ${food.source || 'คู่มือสัตวแพทย์'}`,
           size: 'xxs',
           color: '#888888',
           wrap: true
         },
         {
           type: 'text',
-          text: `🔍 ตรวจสอบโดย: ${aiOptions && aiOptions.aiExplanation ? 'ฐานข้อมูลสัตวแพทย์ + ผู้ช่วย AI' : 'ฐานข้อมูลสัตวแพทย์ที่ยืนยันแล้ว'}`,
+          text: `ตรวจสอบโดย: ${aiOptions && aiOptions.aiExplanation ? 'ฐานข้อมูลสัตวแพทย์ + ผู้ช่วย AI' : 'ฐานข้อมูลสัตวแพทย์ที่ยืนยันแล้ว'}`,
           size: 'xxs',
           color: '#999999',
           wrap: true
@@ -251,7 +254,7 @@ function createFoodResultFlex(food, petType, aiOptions = {}) {
           },
           {
             type: 'text',
-            text: '🩺 ข้อมูลนี้เป็นคำแนะนำเบื้องต้น ถ้าน้องมีอาการผิดปกติ แนะนำให้ปรึกษาคุณหมอนะครับ',
+            text: 'ข้อมูลนี้เป็นคำแนะนำเบื้องต้น ถ้าน้องมีอาการผิดปกติ แนะนำให้ปรึกษาคุณหมอนะครับ',
             size: 'xxs',
             color: '#aaaaaa',
             align: 'center',
@@ -271,9 +274,12 @@ function createFoodResultFlex(food, petType, aiOptions = {}) {
  * @param {string[]} [triggeredAllergies] - รายการสารก่อภูมิแพ้ของน้องที่ตรวจพบในเมนูนี้
  * @returns {object} LINE Flex Message Object
  */
-function createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies = []) {
+function createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies = [], customPetName = null) {
   const isDog = petType === 'dog';
-  const petName = isDog ? 'น้องหมา 🐶' : 'น้องแมว 🐱';
+  const basePetName = isDog ? 'น้องหมา' : 'น้องแมว';
+  const customName = customPetName ? String(customPetName).trim() : '';
+  const petName = customName ? `${basePetName} "${customName}"` : basePetName;
+  const callName = customName ? `น้อง "${customName}"` : 'น้อง';
   const foodTitle = aiResult.extractedFoodName || 'เมนูที่ถามมา';
   const hasAllergyWarning = Array.isArray(triggeredAllergies) && triggeredAllergies.length > 0;
 
@@ -283,23 +289,23 @@ function createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies = [
   let themeColor = '#e0a800';
   let badgeBgColor = '#fff3cd';
   let badgeTextColor = '#856404';
-  let badgeText = '⚠️ ต้องระวัง! มีส่วนผสมที่ควรจำกัดปริมาณ';
+  let badgeText = 'ต้องระวัง มีส่วนผสมที่ควรจำกัดปริมาณ';
 
   if (isDanger) {
     themeColor = '#c82333';
     badgeBgColor = '#f8d7da';
     badgeTextColor = '#721c24';
-    badgeText = '🚫 เสี่ยงอันตราย! ไม่แนะนำให้กินนะครับ';
+    badgeText = 'เสี่ยงอันตราย ไม่แนะนำให้กินนะครับ';
   } else if (hasAllergyWarning) {
     themeColor = '#e65100';
     badgeBgColor = '#fff3cd';
     badgeTextColor = '#856404';
-    badgeText = '⚠️ ระวัง! มีส่วนผสมที่ตรงกับประวัติแพ้อาหารของน้อง';
+    badgeText = 'ระวัง มีส่วนผสมที่ตรงกับประวัติแพ้อาหารของน้อง';
   } else if (isSafe) {
     themeColor = '#28a745';
     badgeBgColor = '#d4edda';
     badgeTextColor = '#155724';
-    badgeText = '✅ กินได้ในปริมาณเหมาะสม (ประเมินโดย AI)';
+    badgeText = 'กินได้ในปริมาณเหมาะสม (ประเมินโดย AI)';
   }
 
   const ingredientsList =
@@ -307,7 +313,7 @@ function createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies = [
       ? aiResult.suspectedIngredients.join(', ')
       : 'เครื่องปรุงรส หรือส่วนผสมของอาหารคนที่ไม่เหมาะกับสัตว์เลี้ยง';
 
-  const switchLabel = isDog ? '🐱 แล้วถ้าน้องแมวล่ะ กินได้ไหม?' : '🐶 แล้วถ้าน้องหมาล่ะ กินได้ไหม?';
+  const switchLabel = isDog ? 'แล้วถ้าน้องแมวล่ะ กินได้ไหม?' : 'แล้วถ้าน้องหมาล่ะ กินได้ไหม?';
   const switchText = isDog ? `แมว: ${foodTitle}` : `หมา: ${foodTitle}`;
 
   const bodyContents = [];
@@ -326,7 +332,7 @@ function createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies = [
       contents: [
         {
           type: 'text',
-          text: `🚨 คำเตือนพิเศษ: น้องมีประวัติแพ้ ${allergyNames}!`,
+          text: `คำเตือนพิเศษ: ${callName}${customName ? ' ' : ''}มีประวัติแพ้ ${allergyNames}!`,
           weight: 'bold',
           size: 'sm',
           color: '#b71c1c',
@@ -334,7 +340,7 @@ function createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies = [
         },
         {
           type: 'text',
-          text: `เมนู "${foodTitle}" มีส่วนประกอบของ ${allergyNames} ที่น้องแพ้ ห้ามให้น้องกินเด็ดขาดนะครับ!`,
+          text: `เมนู "${foodTitle}" มีส่วนประกอบของ ${allergyNames} ที่${callName}แพ้ ห้ามให้${callName}กินเด็ดขาดนะครับ`,
           size: 'xs',
           color: '#856404',
           wrap: true
@@ -370,7 +376,7 @@ function createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies = [
       contents: [
         {
           type: 'text',
-          text: '🔍 ส่วนผสมที่ต้องระวังในเมนูนี้:',
+          text: 'ส่วนผสมที่ต้องระวังในเมนูนี้:',
           weight: 'bold',
           size: 'sm',
           color: '#333333'
@@ -395,7 +401,7 @@ function createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies = [
       contents: [
         {
           type: 'text',
-          text: '💬 คำแนะนำสำหรับเมนูนี้:',
+          text: 'คำแนะนำสำหรับเมนูนี้:',
           weight: 'bold',
           size: 'xs',
           color: '#333333'
@@ -415,7 +421,7 @@ function createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies = [
     },
     {
       type: 'text',
-      text: '📌 หมายเหตุ: เมนูนี้เป็นการให้ AI ช่วยประเมินส่วนผสมเบื้องต้นเพื่อเตือนภัยล่วงหน้า ยังไม่ได้อยู่ในฐานข้อมูลหลักนะครับ',
+      text: 'หมายเหตุ: เมนูนี้เป็นการให้ AI ช่วยประเมินส่วนผสมเบื้องต้นเพื่อเตือนภัยล่วงหน้า ยังไม่ได้อยู่ในฐานข้อมูลหลักนะครับ',
       size: 'xxs',
       color: '#888888',
       wrap: true
@@ -438,7 +444,7 @@ function createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies = [
         contents: [
           {
             type: 'text',
-            text: `🤖 AI ช่วยเช็คส่วนผสมให้${petName}`,
+            text: `AI ช่วยเช็คส่วนผสมให้${petName}`,
             color: '#ffffff',
             size: 'sm',
             weight: 'bold'
@@ -477,7 +483,7 @@ function createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies = [
           },
           {
             type: 'text',
-            text: '🩺 ถ้าไม่แน่ใจ แนะนำให้ถามคุณหมอก่อนป้อนน้องดีที่สุดครับ',
+            text: 'ถ้าไม่แน่ใจ แนะนำให้ถามคุณหมอก่อนป้อนน้องดีที่สุดครับ',
             size: 'xxs',
             color: '#aaaaaa',
             align: 'center',
@@ -497,9 +503,9 @@ function createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies = [
  */
 function createAskPetQuickReply(foodQuery) {
   const prompts = [
-    `อยากเช็คเรื่อง "${foodQuery}" ให้น้องหมาหรือน้องแมวเอ่ย? 🐶🐱 จิ้มเลือกด้านล่างบอกผมได้เลยนะครับ 👇`,
-    `เดี๋ยวผมช่วยดูเรื่อง "${foodQuery}" ให้นะครับ! แต่ขอถามนิดนึงว่าเช็คให้น้องหมาหรือน้องแมวครับ? 🐾`,
-    `ได้ยินชื่อ "${foodQuery}" แล้ว! อันนี้จะเช็คให้น้องหมาหรือน้องแมวกินครับ กดเลือกปุ่มข้างล่างได้เลยน้า 👇`
+    `อยากเช็คเรื่อง "${foodQuery}" ให้น้องหมาหรือน้องแมวเอ่ย? เลือกด้านล่างบอกผมได้เลยนะครับ`,
+    `เดี๋ยวผมช่วยดูเรื่อง "${foodQuery}" ให้นะครับ แต่ขอถามนิดนึงว่าเช็คให้น้องหมาหรือน้องแมวครับ?`,
+    `ได้ยินชื่อ "${foodQuery}" แล้ว อันนี้จะเช็คให้น้องหมาหรือน้องแมวกินครับ กดเลือกปุ่มข้างล่างได้เลยน้า`
   ];
 
   return {
@@ -511,7 +517,7 @@ function createAskPetQuickReply(foodQuery) {
           type: 'action',
           action: {
             type: 'message',
-            label: '🐶 น้องหมา',
+            label: 'น้องหมา',
             text: `หมา: ${foodQuery}`
           }
         },
@@ -519,7 +525,7 @@ function createAskPetQuickReply(foodQuery) {
           type: 'action',
           action: {
             type: 'message',
-            label: '🐱 น้องแมว',
+            label: 'น้องแมว',
             text: `แมว: ${foodQuery}`
           }
         }
@@ -535,9 +541,9 @@ function createAskPetQuickReply(foodQuery) {
  */
 function createNotFoundMessage(foodQuery) {
   const fallbackMessages = [
-    `เอ๊ะ... ตอนนี้ในระบบยังไม่มีข้อมูลของ "${foodQuery}" ที่ยืนยันจากตำราสัตวแพทย์เลยครับ 🤔\n\nเพื่อความปลอดภัยของน้อง แนะนำว่าอย่าเพิ่งให้กินเมนูนี้ดีกว่านะครับ ลองถามคุณหมอก่อนจะชัวร์และปลอดภัยกับน้องที่สุดครับ 🩺🐾`,
-    `ผมลองค้นดูแล้ว แต่ยังไม่มีข้อมูลของ "${foodQuery}" ในฐานข้อมูลที่ยืนยันแล้วเลยครับ 🙏\n\nเรื่องอาหารสัตว์เราไม่อยากเดาสุ่มเลย ถ้ายังไม่แน่ใจ แนะนำให้เลี่ยงไปก่อน หรือลองปรึกษาคุณหมอประจำตัวน้องดูนะครับ 🩺✨`,
-    `สำหรับ "${foodQuery}" ตอนนี้ผมยังไม่มีข้อมูลที่ฟันธงได้ว่าปลอดภัยไหมครับ 🐶🐱\n\nกันไว้ดีกว่าแก้ แนะนำว่าอย่าเพิ่งป้อนน้องนะครับ ลองเช็คกับสัตวแพทย์ก่อนให้น้องกินจะอุ่นใจกว่าครับ 🩺`
+    `เอ๊ะ... ตอนนี้ในระบบยังไม่มีข้อมูลของ "${foodQuery}" ที่ยืนยันจากตำราสัตวแพทย์เลยครับ\n\nเพื่อความปลอดภัยของน้อง แนะนำว่าอย่าเพิ่งให้กินเมนูนี้ดีกว่านะครับ ลองถามคุณหมอก่อนจะชัวร์และปลอดภัยกับน้องที่สุดครับ`,
+    `ผมลองค้นดูแล้ว แต่ยังไม่มีข้อมูลของ "${foodQuery}" ในฐานข้อมูลที่ยืนยันแล้วเลยครับ\n\nเรื่องอาหารสัตว์เราไม่อยากเดาสุ่มเลย ถ้ายังไม่แน่ใจ แนะนำให้เลี่ยงไปก่อน หรือลองปรึกษาคุณหมอประจำตัวน้องดูนะครับ`,
+    `สำหรับ "${foodQuery}" ตอนนี้ผมยังไม่มีข้อมูลที่ฟันธงได้ว่าปลอดภัยไหมครับ\n\nกันไว้ดีกว่าแก้ แนะนำว่าอย่าเพิ่งป้อนน้องนะครับ ลองเช็คกับสัตวแพทย์ก่อนให้น้องกินจะอุ่นใจกว่าครับ`
   ];
 
   return {
@@ -566,14 +572,14 @@ function createSystemErrorFlex(customDetails = null) {
         contents: [
           {
             type: 'text',
-            text: '⚠️ ขออภัยในความไม่สะดวกครับ',
+            text: 'ขออภัยในความไม่สะดวกครับ',
             color: '#ffffff',
             size: 'sm',
             weight: 'bold'
           },
           {
             type: 'text',
-            text: 'ระบบขัดข้องชั่วคราว 🛠️',
+            text: 'ระบบขัดข้องชั่วคราว',
             weight: 'bold',
             size: 'xl',
             color: '#ffffff',
@@ -595,7 +601,7 @@ function createSystemErrorFlex(customDetails = null) {
             contents: [
               {
                 type: 'text',
-                text: 'ระบบกำลังมีปัญหาการเชื่อมต่อหรือประมวลผลสะดุดเล็กน้อยครับ กำลังเร่งตรวจสอบให้อยู่นะครับ 🙏',
+                text: 'ระบบกำลังมีปัญหาการเชื่อมต่อหรือประมวลผลสะดุดเล็กน้อยครับ กำลังเร่งตรวจสอบให้อยู่นะครับ',
                 size: 'sm',
                 color: '#495057',
                 wrap: true
@@ -609,7 +615,7 @@ function createSystemErrorFlex(customDetails = null) {
             contents: [
               {
                 type: 'text',
-                text: '💡 สิ่งที่คุณทำได้ตอนนี้:',
+                text: 'สิ่งที่คุณทำได้ตอนนี้:',
                 weight: 'bold',
                 size: 'sm',
                 color: '#212529'
@@ -636,14 +642,14 @@ function createSystemErrorFlex(customDetails = null) {
             contents: [
               {
                 type: 'text',
-                text: '🚨 กรณีฉุกเฉิน (น้องเผลอกินสิ่งอันตราย/มีอาการป่วย):',
+                text: 'กรณีฉุกเฉิน (น้องเผลอกินสิ่งอันตราย/มีอาการป่วย):',
                 weight: 'bold',
                 size: 'xs',
                 color: '#856404'
               },
               {
                 type: 'text',
-                text: 'อย่ารอระบบตอบกลับนะครับ! กรุณารีบพาน้องส่งโรงพยาบาลสัตว์หรือโทรปรึกษาสัตว์แพทย์ใกล้บ้านทันที 🩺',
+                text: 'อย่ารอระบบตอบกลับนะครับ กรุณารีบพาน้องส่งโรงพยาบาลสัตว์หรือโทรปรึกษาสัตวแพทย์ใกล้บ้านทันที',
                 size: 'xs',
                 color: '#856404',
                 wrap: true,
@@ -665,7 +671,7 @@ function createSystemErrorFlex(customDetails = null) {
             height: 'sm',
             action: {
               type: 'message',
-              label: '🔄 ลองพิมพ์ถามใหม่อีกครั้ง',
+              label: 'ลองพิมพ์ถามใหม่อีกครั้ง',
               text: 'วิธีใช้'
             }
           }
@@ -686,7 +692,7 @@ function createSystemErrorFlex(customDetails = null) {
  * @returns {object} LINE Flex Message Object
  */
 function createEmergencyFlex({ userText, matchedKeywords = [], petType = null, matchedFood = null, aiResult = null }) {
-  const petLabel = petType === 'dog' ? 'น้องหมา 🐶' : petType === 'cat' ? 'น้องแมว 🐱' : 'น้องหมา/น้องแมว 🐾';
+  const petLabel = petType === 'dog' ? 'น้องหมา' : petType === 'cat' ? 'น้องแมว' : 'น้องหมา/น้องแมว';
 
   const bodyContents = [];
 
@@ -705,7 +711,7 @@ function createEmergencyFlex({ userText, matchedKeywords = [], petType = null, m
       contents: [
         {
           type: 'text',
-          text: `🍽️ สิ่งที่น้องกิน: ${matchedFood.name}`,
+          text: `สิ่งที่น้องกิน: ${matchedFood.name}`,
           weight: 'bold',
           size: 'sm',
           color: isSafeFood ? '#1b5e20' : '#b71c1c',
@@ -746,7 +752,7 @@ function createEmergencyFlex({ userText, matchedKeywords = [], petType = null, m
       contents: [
         {
           type: 'text',
-          text: `🍽️ สิ่งที่น้องกิน: ${aiResult.extractedFoodName}`,
+          text: `สิ่งที่น้องกิน: ${aiResult.extractedFoodName}`,
           weight: 'bold',
           size: 'sm',
           color: '#856404',
@@ -754,7 +760,7 @@ function createEmergencyFlex({ userText, matchedKeywords = [], petType = null, m
         },
         {
           type: 'text',
-          text: `⚠️ ส่วนผสมที่ต้องระวัง: ${ingredients}`,
+          text: `ส่วนผสมที่ต้องระวัง: ${ingredients}`,
           weight: 'bold',
           size: 'xs',
           color: '#d9534f',
@@ -782,7 +788,7 @@ function createEmergencyFlex({ userText, matchedKeywords = [], petType = null, m
       contents: [
         {
           type: 'text',
-          text: '🚑 สิ่งที่ต้องทำทันทีตอนนี้ (ตั้งสติก่อนนะครับ):',
+          text: 'สิ่งที่ต้องทำทันทีตอนนี้ (ตั้งสติก่อนนะครับ):',
           weight: 'bold',
           size: 'sm',
           color: '#b71c1c',
@@ -790,14 +796,14 @@ function createEmergencyFlex({ userText, matchedKeywords = [], petType = null, m
         },
         {
           type: 'text',
-          text: '1️⃣ รีบพาน้องไปโรงพยาบาลสัตว์ที่ใกล้ที่สุดทันที ยิ่งถึงมือคุณหมอเร็วเท่าไหร่ยิ่งปลอดภัยครับ',
+          text: '1. รีบพาน้องไปโรงพยาบาลสัตว์ที่ใกล้ที่สุดทันที ยิ่งถึงมือคุณหมอเร็วเท่าไหร่ยิ่งปลอดภัยครับ',
           size: 'xs',
           color: '#333333',
           wrap: true
         },
         {
           type: 'text',
-          text: '2️⃣ ห้ามล้วงคอ ป้อนเกลือ หรือบังคับให้น้องอาเจียนเองเด็ดขาด! เพราะอาจสำลักเข้าปอดหรือหลอดอาหารบาดเจ็บได้ครับ',
+          text: '2. ห้ามล้วงคอ ป้อนเกลือ หรือบังคับให้น้องอาเจียนเองเด็ดขาด เพราะอาจสำลักเข้าปอดหรือหลอดอาหารบาดเจ็บได้ครับ',
           size: 'xs',
           color: '#d32f2f',
           weight: 'bold',
@@ -805,7 +811,7 @@ function createEmergencyFlex({ userText, matchedKeywords = [], petType = null, m
         },
         {
           type: 'text',
-          text: '3️⃣ เก็บซองขนม เศษอาหาร หรือถ่ายรูปสิ่งที่น้องกินเข้าไป พร้อมกะปริมาณและเวลาที่กินไปแจ้งคุณหมอด้วยนะครับ',
+          text: '3. เก็บซองขนม เศษอาหาร หรือถ่ายรูปสิ่งที่น้องกินเข้าไป พร้อมกะปริมาณและเวลาที่กินไปแจ้งคุณหมอด้วยนะครับ',
           size: 'xs',
           color: '#333333',
           wrap: true
@@ -827,7 +833,7 @@ function createEmergencyFlex({ userText, matchedKeywords = [], petType = null, m
       contents: [
         {
           type: 'text',
-          text: '☎️ เบอร์สายด่วนโรงพยาบาลสัตว์ (เปิดตลอด 24 ชม.):',
+          text: 'เบอร์สายด่วนโรงพยาบาลสัตว์ (เปิดตลอด 24 ชม.):',
           weight: 'bold',
           size: 'xs',
           color: '#333333'
@@ -857,14 +863,14 @@ function createEmergencyFlex({ userText, matchedKeywords = [], petType = null, m
         contents: [
           {
             type: 'text',
-            text: `🚨 โหมดช่วยเหลือฉุกเฉิน (${petLabel})`,
+            text: `โหมดช่วยเหลือฉุกเฉิน (${petLabel})`,
             color: '#ffcdd2',
             size: 'xs',
             weight: 'bold'
           },
           {
             type: 'text',
-            text: 'รีบพบสัตวแพทย์ทันทีนะครับ!',
+            text: 'รีบพบสัตวแพทย์ทันทีนะครับ',
             weight: 'bold',
             size: 'lg',
             color: '#ffffff',
@@ -891,7 +897,7 @@ function createEmergencyFlex({ userText, matchedKeywords = [], petType = null, m
             height: 'sm',
             action: {
               type: 'uri',
-              label: '🗺️ ค้นหา รพ.สัตว์ใกล้ฉัน (Google Maps)',
+              label: 'ค้นหา รพ.สัตว์ใกล้ฉัน (Google Maps)',
               uri: 'https://www.google.com/maps/search/%E0%B9%82%E0%B8%A3%E0%B8%87%E0%B8%9E%E0%B8%A2%E0%B8%B2%E0%B8%9A%E0%B8%B2%E0%B8%A5%E0%B8%AA%E0%B8%B1%E0%B8%95%E0%B8%A7%E0%B9%8C%E0%B9%83%E0%B8%81%E0%B8%A5%E0%B9%89%E0%B8%89%E0%B8%B1%E0%B8%99'
             }
           },
@@ -901,13 +907,13 @@ function createEmergencyFlex({ userText, matchedKeywords = [], petType = null, m
             height: 'sm',
             action: {
               type: 'uri',
-              label: '📞 โทรฉุกเฉิน รพ.สัตว์ ม.เกษตรฯ',
+              label: 'โทรฉุกเฉิน รพ.สัตว์ ม.เกษตรฯ',
               uri: 'tel:027971900'
             }
           },
           {
             type: 'text',
-            text: 'ℹ️ หมายเหตุ: ข้อมูลนี้เป็นคำแนะนำเบื้องต้นเท่านั้น ไม่สามารถทดแทนการตรวจวินิจฉัยและการรักษาของสัตวแพทย์ได้',
+            text: 'หมายเหตุ: ข้อมูลนี้เป็นคำแนะนำเบื้องต้นเท่านั้น ไม่สามารถทดแทนการตรวจวินิจฉัยและการรักษาของสัตวแพทย์ได้',
             size: 'xxs',
             color: '#999999',
             align: 'center',
@@ -927,11 +933,11 @@ function createEmergencyFlex({ userText, matchedKeywords = [], petType = null, m
  */
 function createPortionResultFlex(calc) {
   const isDog = calc.petType === 'dog';
-  const petName = isDog ? 'น้องหมา 🐶' : 'น้องแมว 🐱';
+  const petName = isDog ? 'น้องหมา' : 'น้องแมว';
 
   return {
     type: 'flex',
-    altText: `⚖️ ปริมาณอาหารแนะนำต่อวันสำหรับ${petName} (หนัก ${calc.weightKg} กก.)`,
+    altText: `ปริมาณอาหารแนะนำต่อวันสำหรับ${petName} (หนัก ${calc.weightKg} กก.)`,
     contents: {
       type: 'bubble',
       size: 'mega',
@@ -943,7 +949,7 @@ function createPortionResultFlex(calc) {
         contents: [
           {
             type: 'text',
-            text: `⚖️ คำนวณมื้ออาหารให้${petName}`,
+            text: `คำนวณมื้ออาหารให้${petName}`,
             color: '#e0f2f1',
             size: 'xs',
             weight: 'bold'
@@ -975,7 +981,7 @@ function createPortionResultFlex(calc) {
             contents: [
               {
                 type: 'text',
-                text: '🥣 อาหารเม็ดมาตรฐาน (โดยประมาณ):',
+                text: 'อาหารเม็ดมาตรฐาน (โดยประมาณ):',
                 weight: 'bold',
                 size: 'xs',
                 color: '#00695c'
@@ -990,7 +996,7 @@ function createPortionResultFlex(calc) {
               },
               {
                 type: 'text',
-                text: `⏰ แนะนำแบ่งป้อน: ${calc.mealsPerDay}`,
+                text: `แนะนำแบ่งป้อน: ${calc.mealsPerDay}`,
                 size: 'xs',
                 color: '#00695c',
                 wrap: true
@@ -1008,14 +1014,14 @@ function createPortionResultFlex(calc) {
             contents: [
               {
                 type: 'text',
-                text: `🔥 พลังงานที่ต้องการต่อวัน: ${calc.minKcal} - ${calc.maxKcal} kcal/วัน (RER พื้นฐาน = ${calc.rer} kcal)`,
+                text: `พลังงานที่ต้องการต่อวัน: ${calc.minKcal} - ${calc.maxKcal} kcal/วัน (RER พื้นฐาน = ${calc.rer} kcal)`,
                 size: 'xs',
                 color: '#333333',
                 wrap: true
               },
               {
                 type: 'text',
-                text: `🥩 หากให้อาหารสด/บาร์ฟ: ประมาณ ${calc.minFreshGrams} - ${calc.maxFreshGrams} กรัม/วัน`,
+                text: `หากให้อาหารสด/บาร์ฟ: ประมาณ ${calc.minFreshGrams} - ${calc.maxFreshGrams} กรัม/วัน`,
                 size: 'xs',
                 color: '#555555',
                 wrap: true
@@ -1030,7 +1036,7 @@ function createPortionResultFlex(calc) {
             contents: [
               {
                 type: 'text',
-                text: '💡 ทริคการดูแลน้องวัยนี้:',
+                text: 'คำแนะนำการดูแลน้องวัยนี้:',
                 weight: 'bold',
                 size: 'xs',
                 color: '#333333'
@@ -1051,7 +1057,7 @@ function createPortionResultFlex(calc) {
           // คำเตือนเรื่องตารางข้างถุงอาหารอย่างเคร่งครัด
           {
             type: 'text',
-            text: '📌 สำคัญมาก: ปริมาณกรัมจริงขึ้นอยู่กับค่าพลังงาน (kcal/kg) ของอาหารแต่ละยี่ห้อ แนะนำให้ดู "ตารางข้างถุงอาหาร" และปรึกษาสัตวแพทย์ควบคู่กันเป็นหลักนะครับ',
+            text: 'สำคัญมาก: ปริมาณกรัมจริงขึ้นอยู่กับค่าพลังงาน (kcal/kg) ของอาหารแต่ละยี่ห้อ แนะนำให้ดู "ตารางข้างถุงอาหาร" และปรึกษาสัตวแพทย์ควบคู่กันเป็นหลักนะครับ',
             size: 'xxs',
             color: '#888888',
             wrap: true
@@ -1069,13 +1075,13 @@ function createPortionResultFlex(calc) {
             height: 'sm',
             action: {
               type: 'message',
-              label: '🔄 คำนวณใหม่ (เปลี่ยนน้ำหนัก/ช่วงวัย)',
+              label: 'คำนวณใหม่ (เปลี่ยนน้ำหนัก/ช่วงวัย)',
               text: 'คำนวณอาหารใหม่'
             }
           },
           {
             type: 'text',
-            text: '🩺 ข้อมูลนี้เป็นเกณฑ์ประเมินเบื้องต้นตามสูตรสัตวแพทย์ ไม่แทนการวินิจฉัยของคุณหมอครับ',
+            text: 'ข้อมูลนี้เป็นเกณฑ์ประเมินเบื้องต้นตามสูตรสัตวแพทย์ ไม่แทนการวินิจฉัยของคุณหมอครับ',
             size: 'xxs',
             color: '#aaaaaa',
             align: 'center',

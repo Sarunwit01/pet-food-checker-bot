@@ -9,6 +9,7 @@
  */
 
 const { detectPetType, cleanFoodQuery, findFood } = require('../utils/textMatcher');
+const { normalizeThaiTypos } = require('../utils/thaiTypoNormalizer');
 const { isGeminiConfigured, analyzeFoodWithGemini } = require('../utils/geminiService');
 const { createEmergencyFlex } = require('../flex/templates');
 const { foods } = require('../utils/foodStore');
@@ -75,10 +76,32 @@ const EMERGENCY_STOP_WORDS = [
   'หลายรอบ',
   'ตลอดเลย',
   'ตั้งแต่เช้า',
+  'ที่บ้าน',
+  'อยู่ดีๆ',
+  'จู่ๆ',
+  'แล้วก็',
+  'แล้ว',
+  'ก็',
+  'มาก',
+  'เลย',
+  'ตอนนี้',
+  'มีอาการ',
+  'อาการ',
+  'ป่วย',
+  'ไม่สบาย',
+  'ไม่กินอะไรเลย',
+  'ไม่กินอะไร',
+  'ไม่กินข้าว',
+  'ไม่กินน้ำ',
+  'ด้วยครับ',
+  'ด้วยค่ะ',
+  'ด้วย',
   'ครับ',
   'ค่ะ',
   'คะ'
 ];
+
+const SORTED_EMERGENCY_STOP_WORDS = [...EMERGENCY_STOP_WORDS].sort((a, b) => b.length - a.length);
 
 // รูปแบบประโยคที่คำกริยากับคำบอกอดีตมีชื่ออาหารคั่นกลาง เช่น "กินช็อกโกแลตไปแล้ว", "กินองุ่นเข้าไป", "กลืนกระดูกลงไป", "กินยาพาราไป 1 เม็ด"
 const EMERGENCY_REGEX_PATTERNS = [
@@ -98,7 +121,7 @@ function detectEmergency(text) {
     return { isEmergency: false, matchedKeywords: [] };
   }
 
-  const normalized = text.trim().toLowerCase();
+  const normalized = normalizeThaiTypos(text).trim().toLowerCase();
   const matchedKeywords = EMERGENCY_KEYWORDS.filter(kw => normalized.includes(kw.toLowerCase()));
 
   // ตรวจสอบด้วย Regex สำหรับประโยคที่มีชื่ออาหารคั่นกลาง เช่น "กินช็อกโกแลตไปแล้ว"
@@ -120,10 +143,11 @@ function detectEmergency(text) {
  * @returns {string}
  */
 function cleanEmergencyFoodQuery(text) {
-  let cleaned = text;
-  const sortedWords = [...EMERGENCY_STOP_WORDS].sort((a, b) => b.length - a.length);
-  for (const w of sortedWords) {
-    cleaned = cleaned.split(w).join(' ');
+  let cleaned = normalizeThaiTypos(text);
+  for (const w of SORTED_EMERGENCY_STOP_WORDS) {
+    if (cleaned.includes(w)) {
+      cleaned = cleaned.split(w).join(' ');
+    }
   }
   return cleanFoodQuery(cleaned);
 }
@@ -136,13 +160,14 @@ function cleanEmergencyFoodQuery(text) {
  * @returns {Promise<object|null>} LINE Flex Message สำหรับแจ้งเตือนฉุกเฉิน หรือ null หากไม่ใช่เคสฉุกเฉิน
  */
 async function handleEmergencyCheck(text, userId, userPetMemory = null) {
-  const { isEmergency, matchedKeywords } = detectEmergency(text);
+  const normalizedText = normalizeThaiTypos(text);
+  const { isEmergency, matchedKeywords } = detectEmergency(normalizedText);
   if (!isEmergency) {
     return null;
   }
 
   // 1. ตรวจหาชนิดสัตว์ (ถ้ามีระบุในประโยค หรือจำได้จากก่อนหน้า)
-  let petType = detectPetType(text);
+  let petType = detectPetType(normalizedText);
   if (!petType && userId && userPetMemory && userPetMemory.has(userId)) {
     petType = userPetMemory.get(userId);
   } else if (petType && userId && userPetMemory) {
@@ -150,13 +175,18 @@ async function handleEmergencyCheck(text, userId, userPetMemory = null) {
   }
 
   // 2. ลองค้นหาว่าในประโยคฉุกเฉินพูดถึงอาหารชนิดใดในฐานข้อมูลหรือไม่
-  const foodCandidate = cleanEmergencyFoodQuery(text);
-  let matchedFood = findFood(text) || (foodCandidate ? findFood(foodCandidate) : null);
+  const foodCandidate = cleanEmergencyFoodQuery(normalizedText);
+  let matchedFood = findFood(normalizedText) || (foodCandidate ? findFood(foodCandidate) : null);
   let aiResult = null;
 
-  // 3. หากไม่พบในฐานข้อมูล Local และเปิดใช้งาน Gemini AI ให้ AI ช่วยดูบริบทหรือส่วนผสมอันตรายเพิ่มเติม
-  if (isGeminiConfigured() && !matchedFood && foodCandidate) {
-    aiResult = await analyzeFoodWithGemini(text, petType);
+  // 3. หากไม่พบในฐานข้อมูล Local และข้อความสื่อถึงการกิน/พิษ/ยา จึงค่อยให้ Gemini AI ช่วยดู (กรณีอาการล้วน เช่น อ้วก/ซึม ให้ตอบทันที 0ms!)
+  if (
+    isGeminiConfigured() &&
+    !matchedFood &&
+    foodCandidate.length >= 2 &&
+    /(?:กิน|กลืน|เลีย|เคี้ยว|คาบ|พิษ|ยา)/.test(normalizedText)
+  ) {
+    aiResult = await analyzeFoodWithGemini(normalizedText, petType);
     if (aiResult) {
       if (!petType && (aiResult.detectedPetType === 'dog' || aiResult.detectedPetType === 'cat')) {
         petType = aiResult.detectedPetType;
@@ -172,7 +202,7 @@ async function handleEmergencyCheck(text, userId, userPetMemory = null) {
 
   // 4. สร้างการ์ดแจ้งเตือนฉุกเฉินทันที (ไม่ต้องรอถามว่าเป็นหมาหรือแมว เพราะทุกวินาทีมีค่า)
   return createEmergencyFlex({
-    userText: text,
+    userText: normalizedText,
     matchedKeywords,
     petType,
     matchedFood,

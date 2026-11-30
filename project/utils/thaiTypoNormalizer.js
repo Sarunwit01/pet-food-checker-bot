@@ -142,6 +142,17 @@ const COMMON_TYPO_REPLACEMENTS = [
   ['ไอศครีม', 'ไอศกรีม']
 ];
 
+const MAX_NORMALIZER_CACHE = 1000;
+const typoCache = new Map();
+const phoneticCache = new Map();
+
+function setBoundedCache(cache, key, value) {
+  if (cache.size >= MAX_NORMALIZER_CACHE) {
+    cache.delete(cache.keys().next().value);
+  }
+  cache.set(key, value);
+}
+
 /**
  * คลีนและแก้ไขคำพิมพ์ผิดระดับประโยค (รันก่อนส่งเข้า Handler ทุกตัว)
  * @param {string} text
@@ -149,6 +160,9 @@ const COMMON_TYPO_REPLACEMENTS = [
  */
 function normalizeThaiTypos(text) {
   if (!text || typeof text !== 'string') return '';
+
+  const cached = typoCache.get(text);
+  if (cached !== undefined) return cached;
 
   let s = text
     // 1. แปลงสระ เ สองตัวติดกันเป็น แ และนิคหิต+สระอา เป็น สระอำ
@@ -161,13 +175,14 @@ function normalizeThaiTypos(text) {
     // 3. ลดรูปสระหรือวรรณยุกต์ที่ถูกกดซ้ำติดกัน เช่น "น้ำำ" -> "น้ำ"
     .replace(/([\u0E31\u0E33-\u0E3A\u0E47-\u0E4E])\1+/g, '$1');
 
-  // 4. แทนที่คำผิดยอดฮิตจากพจนานุกรม
+  // 4. แทนที่คำผิดยอดฮิตตามลำดับในพจนานุกรม (รองรับการแทนที่ต่อเนื่องเป็นทอดๆ)
   for (const [wrong, right] of COMMON_TYPO_REPLACEMENTS) {
     if (s.includes(wrong)) {
       s = s.split(wrong).join(right);
     }
   }
 
+  setBoundedCache(typoCache, text, s);
   return s;
 }
 
@@ -183,6 +198,9 @@ function normalizeThaiTypos(text) {
  */
 function toThaiPhonetic(str) {
   if (!str) return '';
+
+  const cached = phoneticCache.get(str);
+  if (cached !== undefined) return cached;
 
   let s = normalizeThaiTypos(str)
     .toLowerCase()
@@ -206,9 +224,11 @@ function toThaiPhonetic(str) {
     .replace(/[ขฃคฅฆ]/g, 'ก')
     .replace(/[จฉชซฌฎฏฐฑฒตถทธศษส]/g, 'ด')
     .replace(/[ปผฝพฟภ]/g, 'บ')
-    .replace(/[ญณรลฬ]/g, 'น');
+    .replace(/[ญณรลฬ]/g, 'น')
+    .replace(/\s+/g, '');
 
-  return s.replace(/\s+/g, '');
+  setBoundedCache(phoneticCache, str, s);
+  return s;
 }
 
 module.exports = {

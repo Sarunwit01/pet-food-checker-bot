@@ -17,7 +17,12 @@ const { normalizeThaiTypos } = require('../utils/thaiTypoNormalizer');
 const { isGeminiConfigured, analyzeFoodWithGemini } = require('../utils/geminiService');
 const { researchAndSaveFood } = require('../utils/researchService');
 const { handleEmergencyCheck } = require('./emergencyHandler');
-const { handleAllergyCommand, checkAllergyConflict } = require('./allergyHandler');
+const {
+  getUserProfile,
+  setUserPetProfile,
+  handleAllergyCommand,
+  checkAllergyConflict
+} = require('./allergyHandler');
 const { handlePortionCommand } = require('./portionHandler');
 const {
   createFoodResultFlex,
@@ -27,8 +32,33 @@ const {
   pickNaturalText
 } = require('../flex/templates');
 
-// เก็บสถานะชนิดสัตว์ล่าสุดของผู้ใช้แต่ละคนในหน่วยความจำ (userId -> 'dog' | 'cat')
+// เก็บสถานะชนิดสัตว์ล่าสุดของผู้ใช้แต่ละคนในหน่วยความจำ (userId -> 'dog' | 'cat') จำกัดสูงสุด 5,000 บัญชี
 const userPetMemory = new Map();
+const MAX_PET_MEMORY = 5000;
+
+function setBoundedMap(map, key, value, maxSize = MAX_PET_MEMORY) {
+  if (!map.has(key) && map.size >= maxSize) {
+    map.delete(map.keys().next().value);
+  }
+  map.set(key, value);
+}
+
+const GREETINGS = ['สวัสดี', 'หวัดดี', 'ดีครับ', 'ดีค่ะ', 'สวัสดีครับ', 'สวัสดีค่ะ', 'หวัดดีครับ', 'หวัดดีค่ะ', 'ฮัลโหล', 'hello', 'hi', 'ทักทาย'];
+const GREETING_REPLIES = [
+  'สวัสดีครับ วันนี้อยากเช็คอาหารหรือขนมชิ้นไหนให้น้องหมาหรือน้องแมว พิมพ์ชื่อบอกผมได้เลยนะ',
+  'หวัดดีครับ มีเมนูไหนไม่แน่ใจว่าน้องกินได้ไหม พิมพ์ถามมาได้เลยนะครับ เดี๋ยวช่วยเช็คให้'
+];
+const THANKS = ['ขอบคุณ', 'ขอบใจ', 'แต้งกิ้ว', 'thank', 'thanks', 'ขอบคุณครับ', 'ขอบคุณค่ะ'];
+const THANK_REPLIES = [
+  'ยินดีมากๆ เลยครับ ถ้ามีอาหารชิ้นไหนอยากเช็คให้น้องอีก ทักมาถามได้ตลอดเลยนะ',
+  'ด้วยความยินดีเลยครับ มีอะไรสงสัยเพิ่มเติมถามได้เสมอครับ'
+];
+const VOICE_HELPS = ['สั่งด้วยเสียง', 'พูดเอาได้ไหม', 'ส่งเสียงได้ไหม', 'ข้อความเสียง', 'ใช้เสียงยังไง', 'อัดเสียง'];
+const HELPS = ['ทำอะไรได้บ้าง', 'วิธีใช้', 'ใช้งานยังไง', 'ช่วยอะไรได้บ้าง', 'เมนู', 'help'];
+const EMPTY_PROMPTS = [
+  'บอกชื่ออาหารหรือขนมที่อยากเช็คให้หน่อยน้า เช่น "ช็อกโกแลต", "องุ่น", "อกไก่ต้ม" หรือ "ชานมไข่มุก" เดี๋ยวผมช่วยเช็คให้ทันทีเลยครับ',
+  'อยากเช็คเมนูไหนให้น้องดีครับ? พิมพ์ชื่ออาหารมาได้เลยนะ เช่น "หมากินแอปเปิ้ลได้ไหม" หรือ "ชีส" ครับ'
+];
 
 /**
  * ตรวจสอบข้อความทักทาย ขอบคุณ หรือถามวิธีใช้ทั่วไป เพื่อตอบกลับอย่างเป็นธรรมชาติ
@@ -38,33 +68,27 @@ const userPetMemory = new Map();
 function checkCasualChat(text) {
   const lower = text.trim().toLowerCase();
 
-  const greetings = ['สวัสดี', 'หวัดดี', 'ดีครับ', 'ดีค่ะ', 'สวัสดีครับ', 'สวัสดีค่ะ', 'หวัดดีครับ', 'หวัดดีค่ะ', 'ฮัลโหล', 'hello', 'hi', 'ทักทาย'];
-  if (greetings.some(g => lower === g || lower.startsWith(g + ' '))) {
-    return pickNaturalText([
-      'สวัสดีครับ! 🐾 วันนี้อยากเช็คอาหารหรือขนมชิ้นไหนให้น้องหมาหรือน้องแมว พิมพ์ชื่อบอกผมได้เลยนะ 😊',
-      'หวัดดีครับ! 🐶🐱 มีเมนูไหนไม่แน่ใจว่าน้องกินได้ไหม พิมพ์ถามมาได้เลยนะครับ เดี๋ยวช่วยเช็คให้!'
-    ]);
+  if (GREETINGS.some(g => lower === g || lower.startsWith(g + ' '))) {
+    return pickNaturalText(GREETING_REPLIES);
   }
 
-  const thanks = ['ขอบคุณ', 'ขอบใจ', 'แต้งกิ้ว', 'thank', 'thanks', 'ขอบคุณครับ', 'ขอบคุณค่ะ'];
-  if (thanks.some(t => lower.includes(t))) {
-    return pickNaturalText([
-      'ยินดีมากๆ เลยครับ! 🐾 ถ้ามีอาหารชิ้นไหนอยากเช็คให้น้องอีก ทักมาถามได้ตลอดเลยนะ 😊',
-      'ด้วยความยินดีเลยครับ ฝากเกาพุงน้องเผื่อด้วยน้า 🐶🐱 มีอะไรสงสัยเพิ่มเติมถามได้เสมอครับ!'
-    ]);
+  if (THANKS.some(t => lower.includes(t))) {
+    return pickNaturalText(THANK_REPLIES);
   }
 
-  const voiceHelps = ['สั่งด้วยเสียง', 'พูดเอาได้ไหม', 'ส่งเสียงได้ไหม', 'ข้อความเสียง', 'ใช้เสียงยังไง', 'อัดเสียง'];
-  if (voiceHelps.some(v => lower.includes(v))) {
-    return '🎙️ คุณสามารถสั่งงานผมด้วยเสียงได้ 2 วิธีเลยครับ!\n\n1️⃣ กดปุ่ม "รูปไมโครโฟน 🎤 บนแป้นพิมพ์คีย์บอร์ดมือถือ" (Voice Typing) แล้วพูดชื่ออาหารได้เลย (เร็วและแม่นยำมาก)\n2️⃣ กดอัดคลิปเสียง (Voice Note) ส่งมาในแชท LINE โดยตรง เพื่อให้ Gemini AI ถอดเสียงภาษาไทยและเช็คอาหารให้อัตโนมัติครับ 🐾✨';
+  if (VOICE_HELPS.some(v => lower.includes(v))) {
+    return 'คุณสามารถสั่งงานผมด้วยเสียงได้ 2 วิธีเลยครับ:\n\n1. กดปุ่มรูปไมโครโฟนบนแป้นพิมพ์คีย์บอร์ดมือถือ (Voice Typing) แล้วพูดชื่ออาหารได้เลย (เร็วและแม่นยำมาก)\n2. กดอัดคลิปเสียง (Voice Note) ส่งมาในแชท LINE โดยตรง เพื่อให้ระบบช่วยถอดเสียงภาษาไทยและเช็คอาหารให้อัตโนมัติครับ';
   }
 
-  const helps = ['ทำอะไรได้บ้าง', 'วิธีใช้', 'ใช้งานยังไง', 'ช่วยอะไรได้บ้าง', 'เมนู', 'help'];
-  if (helps.some(h => lower.includes(h))) {
-    return 'ผมช่วยดูแลเรื่องอาหารให้น้องหมา 🐶 และน้องแมว 🐱 ได้ครบเลยครับ:\n\n1️⃣ เช็คอาหาร: พิมพ์ชื่ออาหาร เช่น "ช็อกโกแลต", "หมากินองุ่นได้ไหม"\n2️⃣ จำประวัติแพ้อาหาร: พิมพ์บอก เช่น "น้องแพ้ไก่", "เช็คประวัติแพ้"\n3️⃣ คำนวณปริมาณอาหาร: พิมพ์ "คำนวณอาหาร" หรือ "คำนวณอาหารหมาโต 10 กก."\n4️⃣ สั่งงานด้วยเสียง: กดไมค์บนคีย์บอร์ดมือถือ หรือส่งคลิปเสียงเข้ามาได้เลย 🎙️\n5️⃣ ช่วยเหลือฉุกเฉิน: ถ้าน้องเผลอกินไปแล้วหรือป่วย พิมพ์บอกได้ทันทีเลยครับ 🚨';
+  if (HELPS.some(h => lower.includes(h))) {
+    return 'ผมช่วยดูแลเรื่องอาหารให้น้องหมาและน้องแมวได้ครบเลยครับ:\n\n1. เช็คอาหาร: พิมพ์ชื่ออาหาร เช่น "ช็อกโกแลต", "หมากินองุ่นได้ไหม"\n2. จำชื่อและประวัติแพ้อาหาร: พิมพ์บอก เช่น "แมวชื่อส้มจี๊ด แพ้ไก่", "แมวชื่ออะไร", "เช็คประวัติแพ้"\n3. คำนวณปริมาณอาหาร: พิมพ์ "คำนวณอาหาร" หรือ "คำนวณอาหารหมาโต 10 กก."\n4. สั่งงานด้วยเสียง: กดไมค์บนคีย์บอร์ดมือถือ หรือส่งคลิปเสียงเข้ามาได้เลย\n5. ช่วยเหลือฉุกเฉิน: ถ้าน้องเผลอกินไปแล้วหรือป่วย พิมพ์บอกได้ทันทีเลยครับ';
   }
 
   return null;
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**
@@ -76,6 +100,12 @@ function checkCasualChat(text) {
 async function handleFoodCheck(rawText, userId) {
   // ปรับแก้คำพิมพ์ผิดภาษาไทยเบื้องต้นก่อนส่งเข้าทุกโมดูล (เช่น "หมายถุึง" -> "หมายถึง", "กินได้ไหท" -> "กินได้ไหม", "คำนวน" -> "คำนวณ")
   const text = normalizeThaiTypos(rawText);
+  let userProfile = getUserProfile(userId);
+
+  // หากผู้ใช้เคยตั้งชื่อและชนิดสัตว์ไว้ในโปรไฟล์ถาวร ให้กู้คืนเข้า Memory อัตโนมัติแม้เซิร์ฟเวอร์เพิ่งรีสตาร์ต
+  if (userId && userProfile.petName && userProfile.petType && !userPetMemory.has(userId)) {
+    setBoundedMap(userPetMemory, userId, userProfile.petType);
+  }
 
   // 0. ตรวจสอบภาวะฉุกเฉินก่อนเป็นอันดับแรก (Phase 2)
   const emergencyReply = await handleEmergencyCheck(text, userId, userPetMemory);
@@ -83,13 +113,17 @@ async function handleFoodCheck(rawText, userId) {
     return emergencyReply;
   }
 
-  // 0.1 ตรวจสอบคำสั่งบันทึก/เช็ค/ลบประวัติการแพ้อาหาร (Phase 3)
+  // 0.1 ตรวจสอบคำสั่งบันทึก/เช็ค/ลบชื่อสัตว์เลี้ยงและประวัติการแพ้อาหาร (Phase 3)
   const detectedPetInText = detectPetType(text);
   if (detectedPetInText && userId) {
-    userPetMemory.set(userId, detectedPetInText);
+    setBoundedMap(userPetMemory, userId, detectedPetInText);
   }
   const allergyReply = handleAllergyCommand(text, userId);
   if (allergyReply) {
+    userProfile = getUserProfile(userId);
+    if (userId && userProfile.petName && !userProfile.petType && userPetMemory.has(userId)) {
+      setUserPetProfile(userId, { petType: userPetMemory.get(userId) });
+    }
     return allergyReply;
   }
 
@@ -120,8 +154,19 @@ async function handleFoodCheck(rawText, userId) {
     queryText = text.replace(/^แมว:\s*/, '');
   }
 
-  // ดึงความจำเดิมของผู้ใช้ (ถ้ามี)
-  const rememberedPet = userId && userPetMemory.has(userId) ? userPetMemory.get(userId) : null;
+  // หากผู้ใช้เรียกชื่อน้องนำหน้าประโยคถามอาหาร เช่น "ส้มจี๊ดกินอกไก่ต้มได้ไหม" ให้ตัดชื่อน้องหน้าคำกริยาออกเพื่อค้นหาอาหารได้แม่นยำ
+  if (userProfile.petName) {
+    const escapedPetName = escapeRegExp(userProfile.petName);
+    queryText = queryText.replace(
+      new RegExp(`^(?:น้อง)?${escapedPetName}(?=\\s*(?:กิน|หม่ำ|เลีย|ทาน))`, 'i'),
+      ''
+    );
+  }
+
+  // ดึงความจำเดิมของผู้ใช้ (จาก Session Memory หรือจากโปรไฟล์ที่ตั้งชื่อไว้)
+  const rememberedPet =
+    (userId && userPetMemory.has(userId) ? userPetMemory.get(userId) : null) ||
+    (userProfile.petName ? userProfile.petType : null);
   if (!petType && rememberedPet) {
     petType = rememberedPet;
   }
@@ -132,15 +177,11 @@ async function handleFoodCheck(rawText, userId) {
   if (!cleanedFoodName || cleanedFoodName.length === 0) {
     // บันทึกชนิดสัตว์ไว้ถ้าผู้ใช้พิมพ์มาแค่ "น้องหมา" หรือ "แมวกินได้ไหม"
     if (petType && userId) {
-      userPetMemory.set(userId, petType);
+      setBoundedMap(userPetMemory, userId, petType);
     }
-    const emptyPrompts = [
-      'บอกชื่ออาหารหรือขนมที่อยากเช็คให้หน่อยน้า 😊 เช่น "ช็อกโกแลต", "องุ่น", "อกไก่ต้ม" หรือ "ชานมไข่มุก" เดี๋ยวผมช่วยเช็คให้ทันทีเลยครับ 🐾',
-      'อยากเช็คเมนูไหนให้น้องดีครับ? พิมพ์ชื่ออาหารมาได้เลยนะ เช่น "หมากินแอปเปิ้ลได้ไหม" หรือ "ชีส" ครับ 🐶🐱'
-    ];
     return {
       type: 'text',
-      text: pickNaturalText(emptyPrompts)
+      text: pickNaturalText(EMPTY_PROMPTS)
     };
   }
 
@@ -164,7 +205,7 @@ async function handleFoodCheck(rawText, userId) {
 
   // (b) หากไม่ใช่รายการอาหารเฉพาะที่ค้น 5 แหล่งได้ (เช่น คำกว้างๆ "ขนม", "ผลไม้", เมนูผสม "ชานมไข่มุก", หรือประโยคซับซ้อน) ให้ใช้ analyzeFoodWithGemini
   if (!matchedFood && isGeminiConfigured()) {
-    aiResult = await analyzeFoodWithGemini(text, petType);
+    aiResult = await analyzeFoodWithGemini(text, petType, userProfile);
 
     if (aiResult) {
       // อัปเดตชนิดสัตว์หาก AI ตรวจจับได้จากบริบทประโยค
@@ -198,10 +239,18 @@ async function handleFoodCheck(rawText, userId) {
     }
   }
 
-  // บันทึกชนิดสัตว์ลงใน Memory หากทราบแล้ว
+  // บันทึกชนิดสัตว์ลงใน Memory (และผูกเข้าโปรไฟล์หากตั้งชื่อน้องไว้แล้วแต่ยังไม่เคยระบุชนิดสัตว์)
   if (petType && userId) {
-    userPetMemory.set(userId, petType);
+    setBoundedMap(userPetMemory, userId, petType);
+    if (userProfile.petName && !userProfile.petType) {
+      userProfile = setUserPetProfile(userId, { petType });
+    }
   }
+
+  const customPetName =
+    userProfile.petName && (!userProfile.petType || userProfile.petType === petType)
+      ? userProfile.petName
+      : null;
 
   // ขั้นที่ 3 (Phase 3): ตรวจสอบว่าอาหารนี้ตรงกับประวัติการแพ้ของน้องหรือไม่ (Cross-check)
   const triggeredAllergies = checkAllergyConflict(userId, matchedFood, aiResult);
@@ -216,7 +265,8 @@ async function handleFoodCheck(rawText, userId) {
     // ส่งการ์ด Flex Message จากฐานข้อมูลหลัก + คำอธิบายเสริมจาก AI + คำเตือนสารก่อภูมิแพ้ (ถ้ามี)
     return createFoodResultFlex(matchedFood, petType, {
       aiExplanation: aiResult ? aiResult.aiExplanation : null,
-      triggeredAllergies
+      triggeredAllergies,
+      customPetName
     });
   }
 
@@ -229,7 +279,7 @@ async function handleFoodCheck(rawText, userId) {
         return createAskPetQuickReply(foodLabel);
       }
 
-      return createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies);
+      return createAiIngredientWarningFlex(aiResult, petType, triggeredAllergies, customPetName);
     } else if (aiResult.aiExplanation) {
       // ถ้าผู้ใช้พิมพ์คุยเล่นทั่วไปที่ไม่ได้ถามเรื่องอาหาร ให้ AI ตอบกลับแบบเป็นธรรมชาติได้เลย
       return {

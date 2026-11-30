@@ -2,8 +2,7 @@
  * eventHandler.js - จัดการ Event ทั้งหมดที่ส่งมาจาก LINE Webhook (รองรับทั้งข้อความตัวอักษรและข้อความเสียง)
  */
 
-const { handleFoodCheck, userPetMemory } = require('./foodHandler');
-const { handleEmergencyCheck } = require('./emergencyHandler');
+const { handleFoodCheck } = require('./foodHandler');
 const { handleAudioMessage } = require('./voiceHandler');
 const { createSystemErrorFlex } = require('../flex/templates');
 
@@ -17,7 +16,26 @@ async function handleEvent(event, client) {
   if (event.type === 'follow') {
     const welcomeMessage = {
       type: 'text',
-      text: 'สวัสดีครับ! ยินดีต้อนรับสู่ Pet Food Checker นะครับ 🐶🐱✨\n\nผมเป็นผู้ช่วยคอยเช็คว่าอาหารชิ้นนี้ "น้องหมาน้องแมวกินได้ไหม?" ก่อนที่คุณจะป้อนให้น้องๆ ครับ\n\n💬 วิธีใช้งานง่ายๆ:\n• พิมพ์ถามหรือส่งเสียงพูด เช่น "ช็อกโกแลต", "หมากินแอปเปิ้ลได้ไหม"\n• จำประวัติแพ้อาหาร เช่น "น้องแพ้ไก่"\n• คำนวณปริมาณอาหาร เช่น "คำนวณอาหาร"\n• ถ้าน้องเผลอกินอะไรเข้าไป/ป่วย พิมพ์บอกได้ทันทีเลยนะครับ 🚨\n\nลองพิมพ์ชื่ออาหารหรือกดไมค์พูดมาได้เลยนะ! 🐾🎙️'
+      text: [
+        'สวัสดีครับ ยินดีต้อนรับสู่ Pet Food Checker ครับ',
+        '',
+        'แนะนำตัว:',
+        'ผมคือแชทบอทผู้ช่วยตรวจสอบความปลอดภัยของอาหาร ขนม และเครื่องดื่ม สำหรับน้องหมาและน้องแมวครับ',
+        '',
+        'วิธีใช้งาน:',
+        '• เช็คอาหาร: พิมพ์ชื่ออาหารหรือถามตรงๆ เช่น "ช็อกโกแลต", "หมากินแอปเปิ้ลได้ไหม"',
+        '• สั่งงานด้วยเสียง: กดไมโครโฟนบนคีย์บอร์ด หรือส่งคลิปเสียง (Voice Note) เข้ามาได้เลย',
+        '• บันทึกชื่อและประวัติแพ้อาหาร: พิมพ์เช่น "แมวชื่อส้มจี๊ด แพ้ไก่", "แมวชื่ออะไร", "เช็คประวัติแพ้"',
+        '• คำนวณปริมาณอาหารต่อวัน: พิมพ์ "คำนวณอาหาร" หรือ "คำนวณอาหารแมวโต 4.5 กก."',
+        '• แจ้งเหตุฉุกเฉิน: ถ้าน้องเผลอกินของอันตรายหรือมีอาการผิดปกติ พิมพ์บอกได้ทันที',
+        '',
+        'ขอบเขตการใช้งาน:',
+        '• รองรับเฉพาะข้อมูลอาหารสำหรับ "สุนัข" และ "แมว" เท่านั้น',
+        '• ข้อมูลเป็นการให้คำแนะนำเบื้องต้นจากฐานข้อมูลทางสัตวแพทย์ร่วมกับ AI ไม่สามารถใช้แทนการวินิจฉัยหรือการรักษาจากสัตวแพทย์ได้',
+        '• หากน้องมีอาการป่วยรุนแรงหรือเผลอกินสารพิษ ควรรีบพาไปโรงพยาบาลสัตว์ใกล้บ้านทันทีครับ',
+        '',
+        'ลองพิมพ์ชื่ออาหารที่อยากเช็คส่งมาได้เลยนะครับ'
+      ].join('\n')
     };
     return client.replyMessage({
       replyToken: event.replyToken,
@@ -48,16 +66,7 @@ async function handleEvent(event, client) {
     const userText = event.message.text.trim();
     const userId = event.source.userId;
 
-    // ขั้นที่ 1 (Phase 2): ดักจับคำเตือนฉุกเฉินก่อนเป็นอันดับแรก (เช่น "เผลอกิน", "กินไปแล้ว", "อ้วก", "ชัก")
-    const emergencyResponse = await handleEmergencyCheck(userText, userId, userPetMemory);
-    if (emergencyResponse) {
-      return await client.replyMessage({
-        replyToken: event.replyToken,
-        messages: Array.isArray(emergencyResponse) ? emergencyResponse : [emergencyResponse]
-      });
-    }
-
-    // ขั้นที่ 2 (Phase 1, 3, 4): ส่งต่อไปให้ foodHandler ตรวจสอบอาหาร / ภูมิแพ้ / คำนวณปริมาณอาหาร
+    // ส่งต่อไปให้ handleFoodCheck (ตรวจสอบฉุกเฉิน / ภูมิแพ้ / คำนวณปริมาณอาหาร / เช็คอาหาร ตามลำดับ)
     const responseMessage = await handleFoodCheck(userText, userId);
 
     if (responseMessage) {

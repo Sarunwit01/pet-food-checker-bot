@@ -37,6 +37,48 @@ const PROTECTED_COMPOUND_WORDS = [
   'นมแมว'
 ];
 
+// เรียงลำดับคำที่มีความยาวมากไปน้อยครั้งเดียวตอนโหลดโมดูล เพื่อไม่ให้ตัดคำสั้นก่อน
+const SORTED_STOP_WORDS = [...STOP_WORDS].sort((a, b) => b.length - a.length);
+const CONFLICT_BLOCKED_IDS = new Set(SUBSTRING_CONFLICTS.map(c => c.blockedId));
+
+let indexedCount = -1;
+let indexedLastId = null;
+let cachedIndex = null;
+
+function getSearchIndex() {
+  const lastId = foods.length > 0 ? foods[foods.length - 1].id : null;
+  if (cachedIndex && foods.length === indexedCount && lastId === indexedLastId) {
+    return cachedIndex;
+  }
+
+  const exactMap = new Map();
+  const candidates = [];
+
+  for (const item of foods) {
+    const hasConflictRule = CONFLICT_BLOCKED_IDS.has(item.id);
+    const terms = [item.name, ...(Array.isArray(item.aliases) ? item.aliases : [])];
+    for (const rawTerm of terms) {
+      const term = String(rawTerm).toLowerCase();
+      if (!exactMap.has(term)) {
+        exactMap.set(term, item);
+      }
+      candidates.push({
+        term,
+        item,
+        normTerm: normalizeForFuzzy(term),
+        phonTerm: toThaiPhonetic(term),
+        hasConflictRule
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.term.length - a.term.length);
+  indexedCount = foods.length;
+  indexedLastId = lastId;
+  cachedIndex = { exactMap, candidates };
+  return cachedIndex;
+}
+
 /**
  * ตรวจจับประเภทสัตว์เลี้ยงจากข้อความ
  * @param {string} text 
@@ -45,7 +87,9 @@ const PROTECTED_COMPOUND_WORDS = [
 function detectPetType(text) {
   let lower = normalizeThaiTypos(text).toLowerCase();
   for (const compound of PROTECTED_COMPOUND_WORDS) {
-    lower = lower.split(compound).join(' ');
+    if (lower.includes(compound)) {
+      lower = lower.split(compound).join(' ');
+    }
   }
 
   const dogPatterns = ['หมา', 'สุนัข', 'น้องหมา', 'ลูกหมา', 'โฮ่ง', 'dog', 'puppy'];
@@ -78,11 +122,10 @@ function cleanFoodQuery(text) {
     }
   }
 
-  // เรียงลำดับคำที่มีความยาวมากไปน้อยเพื่อไม่ให้ตัดคำสั้นก่อน
-  const sortedStopWords = [...STOP_WORDS].sort((a, b) => b.length - a.length);
-
-  for (const word of sortedStopWords) {
-    cleaned = cleaned.split(word).join(' ');
+  for (const word of SORTED_STOP_WORDS) {
+    if (cleaned.includes(word)) {
+      cleaned = cleaned.split(word).join(' ');
+    }
   }
 
   // คืนค่าคำประสมกลับคืนมา
@@ -107,29 +150,41 @@ function normalizeForFuzzy(str) {
 }
 
 /**
- * คำนวณระยะห่างการสะกดคำ (Levenshtein Edit Distance)
+ * คำนวณระยะห่างการสะกดคำ (Levenshtein Edit Distance) แบบ 1D Rolling Array + Early Exit
  * @param {string} a
  * @param {string} b
+ * @param {number} [maxDist=Infinity]
  * @returns {number}
  */
-function levenshteinDistance(a, b) {
+function levenshteinDistance(a, b, maxDist = Infinity) {
   const m = a.length;
   const n = b.length;
-  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = 0; i <= m; i++) dp[i][0] = i;
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  if (Math.abs(m - n) > maxDist) return maxDist + 1;
+
+  let prevRow = new Array(n + 1);
+  let currRow = new Array(n + 1);
+  for (let j = 0; j <= n; j++) prevRow[j] = j;
 
   for (let i = 1; i <= m; i++) {
+    currRow[0] = i;
+    let rowMin = i;
+    const chA = a[i - 1];
     for (let j = 1; j <= n; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(
-        dp[i - 1][j] + 1,
-        dp[i][j - 1] + 1,
-        dp[i - 1][j - 1] + cost
+      const cost = chA === b[j - 1] ? 0 : 1;
+      const val = Math.min(
+        prevRow[j] + 1,
+        currRow[j - 1] + 1,
+        prevRow[j - 1] + cost
       );
+      currRow[j] = val;
+      if (val < rowMin) rowMin = val;
     }
+    if (rowMin > maxDist) return maxDist + 1;
+    const tmp = prevRow;
+    prevRow = currRow;
+    currRow = tmp;
   }
-  return dp[m][n];
+  return prevRow[n];
 }
 
 /**
@@ -142,29 +197,17 @@ function findFood(query) {
 
   const raw = normalizeThaiTypos(query).toLowerCase().trim();
   const cleaned = cleanFoodQuery(query);
+  const { exactMap, candidates } = getSearchIndex();
 
-  // 1. ค้นหาแบบตรงตัวก่อน (Exact match กับ name หรือ alias)
-  for (const item of foods) {
-    if (item.name.toLowerCase() === raw || item.name.toLowerCase() === cleaned) {
-      return item;
-    }
-    if (item.aliases.some(alias => alias.toLowerCase() === raw || alias.toLowerCase() === cleaned)) {
-      return item;
-    }
+  // 1. ค้นหาแบบตรงตัวก่อน O(1) (Exact match กับ name หรือ alias)
+  const exactMatch = exactMap.get(raw) || exactMap.get(cleaned);
+  if (exactMatch) {
+    return exactMatch;
   }
 
   // 2. ค้นหาแบบบางส่วน (Substring Match) โดยเรียงจากคำค้นที่ยาวที่สุดก่อน (เช่น "กระดูกไก่ต้ม" ต้องชนะ "ไก่ต้ม")
-  const candidates = [];
-  for (const item of foods) {
-    candidates.push({ term: item.name.toLowerCase(), item });
-    for (const alias of item.aliases) {
-      candidates.push({ term: alias.toLowerCase(), item });
-    }
-  }
-  candidates.sort((a, b) => b.term.length - a.term.length);
-
-  for (const { term, item } of candidates) {
-    if (SUBSTRING_CONFLICTS.some(c => c.blockedId === item.id && raw.includes(c.conflictWord))) {
+  for (const { term, item, hasConflictRule } of candidates) {
+    if (hasConflictRule && SUBSTRING_CONFLICTS.some(c => c.blockedId === item.id && raw.includes(c.conflictWord))) {
       continue;
     }
     if (term.length <= 2) {
@@ -178,7 +221,7 @@ function findFood(query) {
     }
   }
 
-  // 3. ค้นหาแบบอนุโลมคำพิมพ์ผิด (Fuzzy & Thai Phonetic Match)
+  // 3. ค้นหาแบบอนุโลมคำพิมพ์ผิด (Fuzzy & Thai Phonetic Match) ใช้ค่าที่คำนวณล่วงหน้าแล้ว
   const targetQuery = cleaned.length >= 3 ? cleaned : raw;
   const normQuery = normalizeForFuzzy(targetQuery);
   const phonQuery = toThaiPhonetic(targetQuery);
@@ -187,11 +230,10 @@ function findFood(query) {
     let bestMatch = null;
     let bestDist = Infinity;
 
-    for (const { term, item } of candidates) {
-      if (SUBSTRING_CONFLICTS.some(c => c.blockedId === item.id && raw.includes(c.conflictWord))) {
+    for (const { item, normTerm, phonTerm, hasConflictRule } of candidates) {
+      if (hasConflictRule && SUBSTRING_CONFLICTS.some(c => c.blockedId === item.id && raw.includes(c.conflictWord))) {
         continue;
       }
-      const normTerm = normalizeForFuzzy(term);
       if (normTerm.length < 3) continue;
 
       // 3a. กรณีตัดวรรณยุกต์/สระซ้ำแล้วตรงกันเป๊ะ (เช่น "ช๊อกโกเเลตต" vs "ช็อกโกแลต")
@@ -200,7 +242,6 @@ function findFood(query) {
       }
 
       // 3b. กรณีเสียงพ้อง (Thai Phonetic Key) ตรงกันเป๊ะสำหรับคำ 2 พยางค์ขึ้นไป (เช่น "ชอกโกแลด" == "ช็อกโกแลต", "บร็อคโคลี่" == "บรอกโคลี", "ลูกเกต" == "ลูกเกด")
-      const phonTerm = toThaiPhonetic(term);
       if (phonTerm.length >= 4 && (phonQuery === phonTerm || (phonTerm.length >= 5 && phonQuery.includes(phonTerm)))) {
         return item;
       }
@@ -209,7 +250,7 @@ function findFood(query) {
       const maxAllowedDist = normTerm.length >= 6 ? 2 : normTerm.length >= 4 ? 1 : 0;
       const sameInitialGroup = phonQuery.length > 0 && phonTerm.length > 0 && phonQuery[0] === phonTerm[0];
       if (sameInitialGroup && maxAllowedDist > 0 && Math.abs(normQuery.length - normTerm.length) <= maxAllowedDist) {
-        const dist = levenshteinDistance(normQuery, normTerm);
+        const dist = levenshteinDistance(normQuery, normTerm, maxAllowedDist);
         if (dist <= maxAllowedDist && dist < bestDist) {
           bestDist = dist;
           bestMatch = item;
