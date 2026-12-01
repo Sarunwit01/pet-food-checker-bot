@@ -1,5 +1,5 @@
 /**
- * test/test-pet-profile.js - ทดสอบระบบจำชื่อแมว/สัตว์เลี้ยง และประวัติการแพ้อาหารครบทุกกรณี
+ * test/test-pet-profile.js - ทดสอบระบบจำชื่อแมว/สัตว์เลี้ยง (รองรับหลายตัวต่อบัญชี + ประโยคภาษาพูดธรรมชาติ)
  */
 
 const assert = require('assert');
@@ -8,78 +8,82 @@ const { getUserProfile, clearUserPetProfile } = require('../handlers/allergyHand
 
 async function runProfileTests() {
   console.log('==================================================');
-  console.log('🐱 ทดสอบระบบจำชื่อแมว/สัตว์เลี้ยง และสิ่งที่แพ้');
+  console.log('🐱 ทดสอบระบบจำชื่อแมวหลายตัว & ประวัติการแพ้อาหาร');
   console.log('==================================================\n');
 
-  const u1 = 'u_cat_profile_01';
-  const u2 = 'u_cat_profile_02';
-  clearUserPetProfile(u1, true);
-  clearUserPetProfile(u2, true);
-  userPetMemory.delete(u1);
-  userPetMemory.delete(u2);
+  const uDennis = 'u_dennis_real_case';
+  const uFoodName = 'u_cat_food_name';
+  clearUserPetProfile(uDennis, true);
+  clearUserPetProfile(uFoodName, true);
+  userPetMemory.delete(uDennis);
+  userPetMemory.delete(uFoodName);
 
-  // 1. บอกชื่อแมวพร้อมสิ่งที่แพ้ในประโยคเดียว
-  const r1 = await handleFoodCheck('แมวชื่อส้มจี๊ดแล้วก็แพ้ไก่กับนมครับ', u1);
-  assert.strictEqual(r1.type, 'text');
-  assert(r1.text.includes('ส้มจี๊ด'), 'ต้องจำชื่อส้มจี๊ดได้');
-  assert(r1.text.includes('[ไก่]') && r1.text.includes('[นม]'), 'ต้องจำว่าแพ้ไก่และนมได้');
-  const p1 = getUserProfile(u1);
-  assert.strictEqual(p1.petName, 'ส้มจี๊ด');
-  assert.strictEqual(p1.petType, 'cat');
-  assert.deepStrictEqual(p1.allergies, ['ไก่', 'นม']);
-  console.log('✅ 1. บันทึกชื่อแมว + สิ่งที่แพ้ในประโยคเดียวสำเร็จ:', p1);
+  // 1. กรณีจริงของผู้ใช้: "แมวผมชื่อเดนนิส" -> "แมวผมชื่ออะไร"
+  const d1 = await handleFoodCheck('แมวผมชื่อเดนนิส', uDennis);
+  assert.strictEqual(d1.type, 'text');
+  assert(d1.text.includes('เดนนิส'), 'ต้องจำชื่อเดนนิสได้');
+  const d2 = await handleFoodCheck('แมวผมชื่ออะไร', uDennis);
+  assert.strictEqual(d2.type, 'text');
+  assert(d2.text.includes('เดนนิส'), 'ถามว่าแมวผมชื่ออะไร ต้องตอบเดนนิสได้');
+  console.log('✅ 1. ทดสอบประโยคจริง "แมวผมชื่อเดนนิส" -> "แมวผมชื่ออะไร":\n   ↳', d2.text.replace(/\n/g, ' | '));
 
-  // 2. ถามว่าแมวชื่ออะไร
-  const r2 = await handleFoodCheck('แมวชื่ออะไรครับ', u1);
-  assert.strictEqual(r2.type, 'text');
-  assert(r2.text.includes('ส้มจี๊ด'), 'ต้องตอบชื่อส้มจี๊ด');
-  console.log('✅ 2. ถาม "แมวชื่ออะไรครับ" ->', r2.text.replace(/\n/g, ' | '));
+  // 2. เพิ่มแมวตัวที่ 2 ในบัญชีเดียวกัน พร้อมสิ่งที่แพ้ ("แมวอีกตัวชื่อส้มจี๊ดแล้วก็แพ้ไก่กับนม")
+  const d3 = await handleFoodCheck('แมวอีกตัวชื่อส้มจี๊ดแล้วก็แพ้ไก่กับนมครับ', uDennis);
+  assert.strictEqual(d3.type, 'text');
+  const pMulti = getUserProfile(uDennis);
+  assert.strictEqual(pMulti.pets.length, 2, 'ต้องมีแมว 2 ตัวในโปรไฟล์โดยไม่ทับเดนนิส');
+  assert.strictEqual(pMulti.pets[0].name, 'เดนนิส');
+  assert.strictEqual(pMulti.pets[1].name, 'ส้มจี๊ด');
+  console.log('✅ 2. เพิ่มแมวตัวที่ 2 สำเร็จ (ไม่ทับตัวแรก):', pMulti.pets.map(p => `${p.name}(แพ้:${p.allergies.join(',') || '-'})`));
 
-  // 3. ถามควบว่าแมวชื่ออะไรแล้วก็แพ้อะไร
-  const r3 = await handleFoodCheck('แมวชื่ออะไรแล้วก็แพ้อะไรบ้าง', u1);
-  assert.strictEqual(r3.type, 'text');
-  assert(r3.text.includes('ส้มจี๊ด') && r3.text.includes('[ไก่]') && r3.text.includes('[นม]'));
-  console.log('✅ 3. ถามควบ "แมวชื่ออะไรแล้วก็แพ้อะไรบ้าง" -> ตอบครบทั้งชื่อและสิ่งที่แพ้');
+  // 3. ถามกลับว่าแมวผมชื่ออะไร (ต้องแสดงครบทั้ง 2 ตัว)
+  const d4 = await handleFoodCheck('แมวผมชื่ออะไร', uDennis);
+  assert(d4.text.includes('เดนนิส') && d4.text.includes('ส้มจี๊ด'), 'ต้องตอบครบทั้งเดนนิสและส้มจี๊ด');
+  console.log('✅ 3. ถาม "แมวผมชื่ออะไร" ตอนมี 2 ตัว -> แสดงครบทั้งเดนนิสและส้มจี๊ด');
 
-  // 4. เพิ่มรายการแพ้โดยเรียกชื่อแมวตรงๆ ("ส้มจี๊ดแพ้ปลา")
-  const r4 = await handleFoodCheck('ส้มจี๊ดแพ้ปลาด้วยค่ะ', u1);
-  assert.strictEqual(r4.type, 'text');
-  assert(r4.text.includes('ส้มจี๊ด') && r4.text.includes('[ปลา]'));
-  console.log('✅ 4. พิมพ์ "ส้มจี๊ดแพ้ปลาด้วยค่ะ" -> เพิ่มรายการแพ้ให้ส้มจี๊ดได้ทันที');
+  // 4. เช็คอาหารแยกตามตัว: "เดนนิสกินอกไก่ต้มได้ไหม" (เดนนิสไม่แพ้ไก่ -> ต้องเขียวปลอดภัย!)
+  userPetMemory.delete(uDennis);
+  const checkDennis = await handleFoodCheck('เดนนิสกินอกไก่ต้มได้ไหม', uDennis);
+  assert.strictEqual(checkDennis.type, 'flex');
+  assert.strictEqual(checkDennis.contents.header.backgroundColor, '#28a745', 'เดนนิสไม่แพ้ไก่ ต้องขึ้นสีเขียวปลอดภัย');
+  assert(checkDennis.altText.includes('น้องแมว "เดนนิส"'));
+  console.log('✅ 4. เช็คแยกตัว "เดนนิสกินอกไก่ต้มได้ไหม" -> สีเขียวปลอดภัย:', checkDennis.altText);
 
-  // 5. จำลองเซิร์ฟเวอร์รีสตาร์ต (ล้าง in-memory userPetMemory) แล้วถามเช็คอาหารโดยไม่พิมพ์คำว่า "แมว"
-  userPetMemory.delete(u1);
-  const r5 = await handleFoodCheck('ส้มจี๊ดกินอกไก่ต้มได้ไหม', u1);
-  assert.strictEqual(r5.type, 'flex', 'ต้องรู้ทันทีว่าเป็นแมวโดยไม่ต้องถาม Quick Reply ซ้ำ');
-  assert(r5.altText.includes('[⚠️ ระวังแพ้อาหาร!]'), 'ต้องเตือนแพ้ไก่');
-  assert(r5.altText.includes('น้องแมว "ส้มจี๊ด"'), 'การ์ดต้องแสดงชื่อ น้องแมว "ส้มจี๊ด"');
-  const warningTitle = r5.contents.body.contents[0].contents[0].text;
-  assert(warningTitle.includes('น้อง "ส้มจี๊ด" มีประวัติแพ้'), 'กล่องเตือนต้องระบุชื่อน้อง');
-  console.log('✅ 5. เช็คอาหารหลังล้าง Session Memory ("ส้มจี๊ดกินอกไก่ต้มได้ไหม") ->', r5.altText);
+  // 5. เช็คอาหารแยกตามตัว: "ส้มจี๊ดกินอกไก่ต้มได้ไหม" (ส้มจี๊ดแพ้ไก่ -> ต้องขึ้นส้มเตือนภัย!)
+  const checkSomjeed = await handleFoodCheck('ส้มจี๊ดกินอกไก่ต้มได้ไหม', uDennis);
+  assert.strictEqual(checkSomjeed.type, 'flex');
+  assert.strictEqual(checkSomjeed.contents.header.backgroundColor, '#e65100', 'ส้มจี๊ดแพ้ไก่ ต้องขึ้นสีส้มเตือนภัย');
+  assert(checkSomjeed.altText.includes('[⚠️ ระวังแพ้อาหาร!]') && checkSomjeed.altText.includes('ส้มจี๊ด'));
+  assert(checkSomjeed.contents.body.contents[0].contents[0].text.includes('น้อง "ส้มจี๊ด" มีประวัติแพ้'));
+  console.log('✅ 5. เช็คแยกตัว "ส้มจี๊ดกินอกไก่ต้มได้ไหม" -> เตือนภูมิแพ้:', checkSomjeed.altText);
 
-  // 6. ทดสอบกรณีแมวตั้งชื่อตรงกับชื่ออาหาร เช่น แมวชื่อ "ส้ม"
-  const r6_set = await handleFoodCheck('แมวชื่อส้ม', u2);
-  assert(r6_set.text.includes('"ส้ม"'));
-  // พิมพ์แค่ "ส้ม" ต้องเช็คผลไม้ "ส้ม" ได้ตามปกติ ไม่ถูกตัดคำจนว่าง
-  const r6_food = await handleFoodCheck('ส้ม', u2);
-  assert.strictEqual(r6_food.type, 'flex');
-  assert(r6_food.altText.includes('ส้ม') && r6_food.altText.includes('น้องแมว "ส้ม"'));
-  console.log('✅ 6. กรณีแมวชื่อตรงกับอาหาร ("ส้ม") เช็คผลไม้ "ส้ม" ได้ไม่ชนกัน ->', r6_food.altText);
+  // 6. เช็คอาหารแบบไม่ระบุตัว ("อกไก่ต้ม") -> ต้องเตือนเฉพาะตัวที่แพ้ ("ส้มจี๊ด")
+  const checkBoth = await handleFoodCheck('อกไก่ต้ม', uDennis);
+  assert.strictEqual(checkBoth.type, 'flex');
+  assert(checkBoth.altText.includes('[⚠️ ระวังแพ้อาหาร!]') && checkBoth.altText.includes('ส้มจี๊ด'));
+  console.log('✅ 6. เช็ครวมไม่ระบุชื่อ "อกไก่ต้ม" -> ระบุเตือนตัวที่แพ้ ("ส้มจี๊ด") อัตโนมัติ');
 
-  // 7. ล้างประวัติแพ้ แต่ชื่อแมวยังต้องอยู่
-  const r7 = await handleFoodCheck('ล้างข้อมูลแพ้', u1);
-  assert(r7.text.includes('ส้มจี๊ด'));
-  assert.strictEqual(getUserProfile(u1).petName, 'ส้มจี๊ด');
-  assert.deepStrictEqual(getUserProfile(u1).allergies, []);
-  console.log('✅ 7. ล้างข้อมูลแพ้แล้วชื่อแมว "ส้มจี๊ด" ยังคงจำอยู่ตามปกติ');
+  // 7. เพิ่มประวัติแพ้ให้เดนนิสทีหลัง ("เดนนิสแพ้ปลาด้วย")
+  const d7 = await handleFoodCheck('เดนนิสแพ้ปลาด้วย', uDennis);
+  assert(d7.text.includes('เดนนิส') && d7.text.includes('[ปลา]'));
+  const checkDennisFish = await handleFoodCheck('เดนนิสกินปลาแซลมอนได้ไหม', uDennis);
+  assert(checkDennisFish.altText.includes('[⚠️ ระวังแพ้อาหาร!]') && checkDennisFish.altText.includes('เดนนิส'));
+  console.log('✅ 7. เพิ่ม "เดนนิสแพ้ปลาด้วย" -> เตือนเมื่อถาม "เดนนิสกินปลาแซลมอนได้ไหม"');
 
-  // Cleanup ข้อมูลทดสอบ
-  clearUserPetProfile(u1, true);
-  clearUserPetProfile(u2, true);
-  userPetMemory.delete(u1);
-  userPetMemory.delete(u2);
+  // 8. กรณีตั้งชื่อตรงกับอาหาร ("แมวชื่อส้ม") ไม่ชนกับการค้นหาผลไม้ "ส้ม"
+  await handleFoodCheck('แมวชื่อส้ม', uFoodName);
+  const rFood = await handleFoodCheck('ส้ม', uFoodName);
+  assert.strictEqual(rFood.type, 'flex');
+  assert(rFood.altText.includes('น้องแมว "ส้ม"'));
+  console.log('✅ 8. กรณีแมวชื่อตรงกับอาหาร ("ส้ม") ทำงานได้ไม่ชนกัน');
 
-  console.log('\n🎉 ทดสอบระบบจำชื่อแมวและสิ่งที่แพ้ผ่านครบทุกกรณี 100%!');
+  // Cleanup
+  clearUserPetProfile(uDennis, true);
+  clearUserPetProfile(uFoodName, true);
+  userPetMemory.delete(uDennis);
+  userPetMemory.delete(uFoodName);
+
+  console.log('\n🎉 ทดสอบประโยคจริง + ระบบจำสัตว์เลี้ยงหลายตัวผ่านครบ 100%!');
 }
 
 runProfileTests().catch(err => {

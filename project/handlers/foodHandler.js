@@ -20,6 +20,8 @@ const { handleEmergencyCheck } = require('./emergencyHandler');
 const {
   getUserProfile,
   setUserPetProfile,
+  findMentionedPet,
+  getAffectedPetsForFood,
   handleAllergyCommand,
   checkAllergyConflict
 } = require('./allergyHandler');
@@ -142,7 +144,8 @@ async function handleFoodCheck(rawText, userId) {
     };
   }
 
-  let petType = detectedPetInText;
+  const mentionedPet = findMentionedPet(text, userProfile);
+  let petType = detectedPetInText || (mentionedPet ? mentionedPet.type : null);
 
   // ตรวจสอบกรณีที่มาจากการกดปุ่ม Quick Reply เช่น "หมา: ช็อกโกแลต" หรือ "แมว: ชีส"
   let queryText = text;
@@ -154,11 +157,14 @@ async function handleFoodCheck(rawText, userId) {
     queryText = text.replace(/^แมว:\s*/, '');
   }
 
-  // หากผู้ใช้เรียกชื่อน้องนำหน้าประโยคถามอาหาร เช่น "ส้มจี๊ดกินอกไก่ต้มได้ไหม" ให้ตัดชื่อน้องหน้าคำกริยาออกเพื่อค้นหาอาหารได้แม่นยำ
-  if (userProfile.petName) {
-    const escapedPetName = escapeRegExp(userProfile.petName);
+  // หากผู้ใช้เรียกชื่อน้องนำหน้าประโยคถามอาหาร เช่น "เดนนิสกินอกไก่ต้มได้ไหม" ให้ตัดชื่อน้องหน้าคำกริยาออกเพื่อค้นหาอาหารได้แม่นยำ
+  if (Array.isArray(userProfile.pets) && userProfile.pets.length > 0) {
+    const sortedNames = [...userProfile.pets]
+      .map(p => p.name)
+      .sort((a, b) => b.length - a.length)
+      .map(n => escapeRegExp(n));
     queryText = queryText.replace(
-      new RegExp(`^(?:น้อง)?${escapedPetName}(?=\\s*(?:กิน|หม่ำ|เลีย|ทาน))`, 'i'),
+      new RegExp(`^(?:น้อง\\s*)?(?:${sortedNames.join('|')})(?=\\s*(?:กิน|หม่ำ|เลีย|ทาน))`, 'i'),
       ''
     );
   }
@@ -247,13 +253,30 @@ async function handleFoodCheck(rawText, userId) {
     }
   }
 
-  const customPetName =
-    userProfile.petName && (!userProfile.petType || userProfile.petType === petType)
-      ? userProfile.petName
-      : null;
+  // ขั้นที่ 3 (Phase 3): ตรวจสอบว่าอาหารนี้ตรงกับประวัติการแพ้ของน้องหรือไม่ (แยกตามตัวที่ถาม หรือเช็ครวมทุกตัว)
+  let customPetName = null;
+  let triggeredAllergies = [];
 
-  // ขั้นที่ 3 (Phase 3): ตรวจสอบว่าอาหารนี้ตรงกับประวัติการแพ้ของน้องหรือไม่ (Cross-check)
-  const triggeredAllergies = checkAllergyConflict(userId, matchedFood, aiResult);
+  if (mentionedPet) {
+    customPetName = mentionedPet.name;
+    triggeredAllergies = checkAllergyConflict(userId, matchedFood, aiResult, mentionedPet.name);
+  } else if (Array.isArray(userProfile.pets) && userProfile.pets.length > 1) {
+    const affectedPets = getAffectedPetsForFood(userId, matchedFood, aiResult, petType);
+    if (affectedPets.length > 0) {
+      customPetName = affectedPets.map(p => p.name).join(', ');
+      triggeredAllergies = [...new Set(affectedPets.flatMap(p => p.triggered))];
+    } else {
+      const sameTypePets = userProfile.pets.filter(p => !p.type || p.type === petType);
+      customPetName = sameTypePets.length > 0 ? sameTypePets.map(p => p.name).join(', ') : null;
+      triggeredAllergies = [];
+    }
+  } else {
+    customPetName =
+      userProfile.petName && (!userProfile.petType || userProfile.petType === petType)
+        ? userProfile.petName
+        : null;
+    triggeredAllergies = checkAllergyConflict(userId, matchedFood, aiResult);
+  }
 
   // กรณีที่ A: พบข้อมูลอาหารที่ตรงกับฐานข้อมูลหลัก (foods.json)
   if (matchedFood) {

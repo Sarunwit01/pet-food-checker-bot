@@ -1,13 +1,14 @@
 /**
- * allergyHandler.js - ระบบจัดการโปรไฟล์สัตว์เลี้ยง: ชื่อสัตว์เลี้ยง ชนิดสัตว์ และสารก่อภูมิแพ้ (Phase 3 + Cloud Sync)
+ * allergyHandler.js - ระบบจัดการโปรไฟล์สัตว์เลี้ยง (รองรับหลายตัวต่อบัญชี + ชื่อน้อง + ประวัติแพ้อาหาร + Supabase Sync)
  *
  * ทำหน้าที่:
- * 1. บันทึก เพิ่ม ลบ และดูข้อมูลโปรไฟล์สัตว์เลี้ยง (petName, petType, allergies) แยกตาม userId
- *    ลงใน data/profiles.json พร้อมซิงก์ขึ้น Supabase (ตาราง pet_profiles) อัตโนมัติหากตั้งค่าไว้
- * 2. ดักจับคำสั่งภาษาพูดธรรมชาติทั้งแบบแยกและแบบรวมในประโยคเดียว เช่น:
- *    - "แมวชื่อส้มจี๊ด", "น้องชื่อถุงทอง", "แมวชื่อมีมี่ แพ้ไก่กับนม", "แมวชื่ออะไรแล้วแพ้อะไร"
- *    - "น้องแพ้ไก่", "ส้มจี๊ดแพ้ปลา", "น้องแพ้อะไรบ้าง", "ล้างข้อมูลแพ้"
- * 3. ตรวจสอบการแพ้ซ้อนทับ (Cross-check) เมื่อผู้ใช้ค้นหาอาหาร ทั้งจาก foods.json และจากผลวิเคราะห์ส่วนผสมของ AI
+ * 1. บันทึก เพิ่ม ลบ และดูข้อมูลสัตว์เลี้ยงได้หลายตัวต่อ userId (แต่ละตัวเก็บ name, type, allergies แยกกัน)
+ *    ลงใน data/profiles.json พร้อมซิงก์ขึ้น Supabase (ตาราง pet_profiles) อัตโนมัติ
+ * 2. ดักจับคำสั่งภาษาพูดธรรมชาติทุกรูปแบบ เช่น:
+ *    - "แมวผมชื่อเดนนิส", "ผมมีแมวชื่อส้มจี๊ด แพ้ไก่", "แมวอีกตัวชื่อถุงทอง แพ้ปลา"
+ *    - "แมวผมชื่ออะไร", "ที่บ้านมีแมวชื่ออะไรบ้าง", "แมวผมชื่ออะไรแล้วแพ้อะไร"
+ *    - "เดนนิสแพ้กุ้ง", "น้องแพ้ไก่", "เช็คประวัติแพ้", "ล้างข้อมูลแพ้"
+ * 3. ตรวจสอบการแพ้ซ้อนทับ (Cross-check) แยกตามตัวที่ถาม หรือตรวจรวมทุกตัวหากไม่ระบุชื่อ
  */
 
 const fs = require('fs');
@@ -46,7 +47,6 @@ const ALLERGEN_SYNONYMS = {
   'แป้งสาลี': ['แป้งสาลี', 'ข้าวสาลี', 'กลูเตน', 'ขนมปัง', 'wheat', 'gluten']
 };
 
-// เตรียมคำพ้องแบบ lower-case ล่วงหน้าครั้งเดียวตอนโหลดโมดูล
 const NORMALIZED_SYNONYMS = Object.fromEntries(
   Object.entries(ALLERGEN_SYNONYMS).map(([k, list]) => [k.toLowerCase(), list.map(t => t.toLowerCase())])
 );
@@ -57,19 +57,66 @@ function escapeRegExp(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function uniqueStrings(list) {
+  const seen = new Set();
+  const out = [];
+  for (const item of list || []) {
+    const trimmed = String(item || '').trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+/**
+ * ปรับโครงสร้างข้อมูลโปรไฟล์ให้เป็นมาตรฐานเดียวกัน รองรับทั้งสัตว์เลี้ยงตัวเดียวและหลายตัว
+ */
 function normalizeProfileEntry(entry = {}) {
+  let pets = [];
+  if (Array.isArray(entry.pets)) {
+    for (const p of entry.pets) {
+      if (p && typeof p.name === 'string' && p.name.trim()) {
+        pets.push({
+          name: p.name.trim(),
+          type: p.type === 'dog' || p.type === 'cat' ? p.type : null,
+          allergies: uniqueStrings(p.allergies)
+        });
+      }
+    }
+  }
+
+  // รองรับข้อมูลรูปแบบเดิมที่มีแค่ petName เดี่ยวๆ
+  const legacyName = typeof entry.petName === 'string' && entry.petName.trim() ? entry.petName.trim() : null;
+  const legacyType = entry.petType === 'dog' || entry.petType === 'cat' ? entry.petType : null;
+  const legacyAllergies = uniqueStrings(entry.allergies);
+
+  if (pets.length === 0 && legacyName) {
+    pets.push({
+      name: legacyName,
+      type: legacyType,
+      allergies: [...legacyAllergies]
+    });
+  }
+
+  const lastPet = pets.length > 0 ? pets[pets.length - 1] : null;
+  const combinedAllergies =
+    pets.length > 0
+      ? uniqueStrings([...pets.flatMap(p => p.allergies), ...legacyAllergies])
+      : legacyAllergies;
+
   return {
-    petName: typeof entry.petName === 'string' && entry.petName.trim() ? entry.petName.trim() : null,
-    petType: entry.petType === 'dog' || entry.petType === 'cat' ? entry.petType : null,
-    allergies: Array.isArray(entry.allergies) ? entry.allergies.filter(Boolean) : [],
+    petName: lastPet ? lastPet.name : null,
+    petType: lastPet ? lastPet.type : legacyType,
+    allergies: combinedAllergies,
+    pets,
     updatedAt: entry.updatedAt || null
   };
 }
 
-/**
- * โหลดข้อมูลโปรไฟล์ทั้งหมดจากไฟล์ data/profiles.json (ใช้ In-Memory Cache ลด Disk I/O)
- * @returns {object}
- */
 function loadProfiles() {
   if (profilesCache !== null) {
     return profilesCache;
@@ -94,10 +141,6 @@ function loadProfiles() {
   }
 }
 
-/**
- * บันทึกข้อมูลโปรไฟล์ลงไฟล์ data/profiles.json และอัปเดต Cache
- * @param {object} profiles
- */
 function saveProfiles(profiles) {
   profilesCache = profiles;
   try {
@@ -107,9 +150,6 @@ function saveProfiles(profiles) {
   }
 }
 
-/**
- * ซิงก์โปรไฟล์ของผู้ใช้รายคนขึ้น Supabase ตาราง pet_profiles (ไม่บล็อกการทำงานหลักหากออฟไลน์)
- */
 async function syncProfileToSupabase(userId, profile) {
   if (!supabaseEnabled || !userId || !profile) return false;
   const controller = new AbortController();
@@ -121,6 +161,7 @@ async function syncProfileToSupabase(userId, profile) {
       pet_name: profile.petName || null,
       pet_type: profile.petType || null,
       allergies: Array.isArray(profile.allergies) ? profile.allergies : [],
+      pets: Array.isArray(profile.pets) ? profile.pets : [],
       updated_at: profile.updatedAt || new Date().toISOString()
     };
     const res = await fetch(`${SB_URL}/rest/v1/pet_profiles?on_conflict=user_id`, {
@@ -129,21 +170,14 @@ async function syncProfileToSupabase(userId, profile) {
       body: JSON.stringify(payload),
       signal: controller.signal
     });
-    if (!res.ok) {
-      throw new Error(`status ${res.status}: ${(await res.text()).slice(0, 120)}`);
-    }
-    return true;
+    return res.ok;
   } catch (err) {
-    // กรณียังไม่ได้สร้างตาราง pet_profiles หรือโปรเจกต์ Supabase พักอยู่ ให้ทำงานต่อด้วยไฟล์ในเครื่องได้ปกติ
     return false;
   } finally {
     clearTimeout(timer);
   }
 }
 
-/**
- * โหลดโปรไฟล์สัตว์เลี้ยงทั้งหมดจาก Supabase ตอนเริ่มต้นเซิร์ฟเวอร์ เพื่อกู้คืนข้อมูลแม้เครื่องรีสตาร์ต
- */
 async function loadProfilesFromSupabase() {
   if (!supabaseEnabled) return 0;
   const controller = new AbortController();
@@ -151,7 +185,7 @@ async function loadProfilesFromSupabase() {
   if (typeof timer.unref === 'function') timer.unref();
   try {
     const res = await fetch(
-      `${SB_URL}/rest/v1/pet_profiles?select=user_id,pet_name,pet_type,allergies,updated_at`,
+      `${SB_URL}/rest/v1/pet_profiles?select=user_id,pet_name,pet_type,allergies,pets,updated_at`,
       {
         headers: sbHeaders(),
         signal: controller.signal
@@ -173,6 +207,7 @@ async function loadProfilesFromSupabase() {
           petName: row.pet_name,
           petType: row.pet_type,
           allergies: row.allergies,
+          pets: row.pets,
           updatedAt: row.updated_at
         });
         merged++;
@@ -192,167 +227,257 @@ async function loadProfilesFromSupabase() {
 
 const profilesReady = loadProfilesFromSupabase();
 
-/**
- * ดึงข้อมูลโปรไฟล์สัตว์เลี้ยงของผู้ใช้ (ชื่อ, ชนิดสัตว์, รายการแพ้)
- * @param {string} userId
- * @returns {{ petName: string|null, petType: 'dog'|'cat'|null, allergies: string[], updatedAt: string|null }}
- */
 function getUserProfile(userId) {
   if (!userId) {
-    return { petName: null, petType: null, allergies: [], updatedAt: null };
+    return { petName: null, petType: null, allergies: [], pets: [], updatedAt: null };
   }
   const profiles = loadProfiles();
   return normalizeProfileEntry(profiles[userId]);
 }
 
-/**
- * ดึงรายการสารก่อภูมิแพ้ของผู้ใช้
- * @param {string} userId
- * @returns {string[]}
- */
 function getUserAllergies(userId) {
   return getUserProfile(userId).allergies;
 }
 
 /**
- * บันทึกหรืออัปเดตชื่อและชนิดสัตว์เลี้ยงของผู้ใช้
- * @param {string} userId
- * @param {{ petName?: string|null, petType?: 'dog'|'cat'|null }} updates
- * @returns {object} โปรไฟล์หลังอัปเดต
+ * ค้นหาว่าในข้อความมีการเอ่ยชื่อสัตว์เลี้ยงตัวไหนในบ้านหรือไม่
+ * @param {string} text
+ * @param {object} profile
+ * @returns {{ name: string, type: 'dog'|'cat'|null, allergies: string[] } | null}
  */
-function setUserPetProfile(userId, updates = {}) {
+function findMentionedPet(text, profile) {
+  if (!text || !profile || !Array.isArray(profile.pets) || profile.pets.length === 0) {
+    return null;
+  }
+  const trimmed = text.trim();
+  const sortedPets = [...profile.pets].sort((a, b) => b.name.length - a.name.length);
+
+  // รอบที่ 1: เช็คตำแหน่งประธานหน้าคำกริยา เช่น "เดนนิสกินส้มได้ไหม" หรือ "น้องส้มแพ้ไก่" (ป้องกันสับสนกรณีอีกตัวชื่อ "ส้ม")
+  for (const pet of sortedPets) {
+    const esc = escapeRegExp(pet.name);
+    if (new RegExp(`(?:น้อง\\s*${esc}|^${esc}(?=\\s*(?:กิน|หม่ำ|เลีย|ทาน|แพ้)))`, 'i').test(trimmed)) {
+      return pet;
+    }
+  }
+
+  // รอบที่ 2: เช็คการปรากฏของชื่อในประโยค (ยกเว้นกรณีพิมพ์ชื่ออาหารสั้นๆ ตรงกับชื่อน้องตัวเดียวโดดๆ เช่น พิมพ์แค่ "ส้ม")
+  for (const pet of sortedPets) {
+    if (trimmed.toLowerCase() === pet.name.toLowerCase()) continue;
+    const esc = escapeRegExp(pet.name);
+    if (new RegExp(esc, 'i').test(trimmed)) {
+      return pet;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * เพิ่มหรืออัปเดตสัตว์เลี้ยงในโปรไฟล์ (รองรับหลายตัวโดยไม่ทับตัวเดิม ยกเว้นชื่อซ้ำหรือสั่งเปลี่ยนชื่อ)
+ * @param {string} userId
+ * @param {{ petName?: string|null, petType?: 'dog'|'cat'|null, allergiesToAdd?: string[], replaceOldName?: string|null }} updates
+ */
+function upsertUserPet(userId, updates = {}) {
   if (!userId) return getUserProfile(null);
   const profiles = loadProfiles();
-  const current = normalizeProfileEntry(profiles[userId]);
+  const profile = normalizeProfileEntry(profiles[userId]);
 
-  if (updates.petName !== undefined) {
-    current.petName = updates.petName ? String(updates.petName).trim() : null;
-  }
-  if (updates.petType === 'dog' || updates.petType === 'cat') {
-    current.petType = updates.petType;
-  } else if (updates.petType === null) {
-    current.petType = null;
-  }
-  current.updatedAt = new Date().toISOString();
+  const targetName = updates.petName ? String(updates.petName).trim() : null;
+  const targetType = updates.petType === 'dog' || updates.petType === 'cat' ? updates.petType : null;
+  const newAllergens = uniqueStrings(updates.allergiesToAdd || []);
 
-  profiles[userId] = current;
+  if (targetName) {
+    let existingIndex = -1;
+    if (updates.replaceOldName) {
+      existingIndex = profile.pets.findIndex(
+        p => p.name.toLowerCase() === updates.replaceOldName.trim().toLowerCase()
+      );
+    }
+    if (existingIndex === -1) {
+      existingIndex = profile.pets.findIndex(p => p.name.toLowerCase() === targetName.toLowerCase());
+    }
+
+    if (existingIndex >= 0) {
+      const existing = profile.pets[existingIndex];
+      existing.name = targetName;
+      if (targetType) existing.type = targetType;
+      if (newAllergens.length > 0) {
+        existing.allergies = uniqueStrings([...existing.allergies, ...newAllergens]);
+      }
+      // ย้ายตัวที่เพิ่งอัปเดตมาไว้ท้ายสุดในฐานะตัวที่เพิ่งพูดถึงล่าสุด
+      profile.pets.splice(existingIndex, 1);
+      profile.pets.push(existing);
+    } else {
+      // หากก่อนหน้านี้เคยบันทึกแพ้อาหารไว้โดยยังไม่ได้ตั้งชื่อตัวแรกเลย ให้ผูกประวัติแพ้นั้นเข้ากับตัวแรกได้ทันที
+      const inheritedAllergies =
+        profile.pets.length === 0 && profile.allergies.length > 0 ? [...profile.allergies] : [];
+      profile.pets.push({
+        name: targetName,
+        type: targetType,
+        allergies: uniqueStrings([...inheritedAllergies, ...newAllergens])
+      });
+    }
+  } else if (targetType && profile.pets.length > 0) {
+    const lastPet = profile.pets[profile.pets.length - 1];
+    if (!lastPet.type) lastPet.type = targetType;
+  }
+
+  const normalized = normalizeProfileEntry({
+    pets: profile.pets,
+    petType: targetType || profile.petType,
+    allergies: profile.pets.length > 0 ? [] : profile.allergies,
+    updatedAt: new Date().toISOString()
+  });
+
+  profiles[userId] = normalized;
   saveProfiles(profiles);
-  syncProfileToSupabase(userId, current);
-  return current;
+  syncProfileToSupabase(userId, normalized);
+  return normalized;
+}
+
+function setUserPetProfile(userId, updates = {}) {
+  return upsertUserPet(userId, updates);
 }
 
 /**
- * เพิ่มสารก่อภูมิแพ้ให้ผู้ใช้
- * @param {string} userId
- * @param {string[]} newAllergens
- * @param {'dog'|'cat'|null} [detectedPetType]
- * @returns {string[]} รายการสารก่อภูมิแพ้ทั้งหมดหลังอัปเดต
+ * เพิ่มสารก่อภูมิแพ้ให้สัตว์เลี้ยง (ระบุชื่อตัวที่ต้องการ หรือเพิ่มให้ตัวล่าสุดหากไม่ระบุชื่อ)
  */
-function addUserAllergies(userId, newAllergens, detectedType = null) {
+function addUserAllergies(userId, newAllergens, detectedType = null, specificPetName = null) {
   const profiles = loadProfiles();
   const profile = normalizeProfileEntry(profiles[userId]);
+  const cleanedNew = uniqueStrings(newAllergens);
 
-  const current = new Set(profile.allergies || []);
-  for (const item of newAllergens) {
-    const cleaned = item.trim();
-    if (cleaned) current.add(cleaned);
+  if (specificPetName) {
+    const updated = upsertUserPet(userId, {
+      petName: specificPetName,
+      petType: detectedType,
+      allergiesToAdd: cleanedNew
+    });
+    const matched = updated.pets.find(p => p.name.toLowerCase() === specificPetName.toLowerCase());
+    return matched ? matched.allergies : updated.allergies;
   }
 
-  profile.allergies = Array.from(current);
-  // หากมีการตั้งชื่อน้องไว้แล้วแต่ยังไม่เคยระบุชนิดสัตว์ ให้อัปเดตชนิดสัตว์ตามประโยคได้
-  if (profile.petName && !profile.petType && (detectedType === 'dog' || detectedType === 'cat')) {
-    profile.petType = detectedType;
+  if (profile.pets.length > 0) {
+    const targetPet = profile.pets[profile.pets.length - 1];
+    targetPet.allergies = uniqueStrings([...targetPet.allergies, ...cleanedNew]);
+    if (!targetPet.type && (detectedType === 'dog' || detectedType === 'cat')) {
+      targetPet.type = detectedType;
+    }
+    const normalized = normalizeProfileEntry({
+      pets: profile.pets,
+      updatedAt: new Date().toISOString()
+    });
+    profiles[userId] = normalized;
+    saveProfiles(profiles);
+    syncProfileToSupabase(userId, normalized);
+    return targetPet.allergies;
   }
+
+  profile.allergies = uniqueStrings([...profile.allergies, ...cleanedNew]);
   profile.updatedAt = new Date().toISOString();
-
   profiles[userId] = profile;
   saveProfiles(profiles);
   syncProfileToSupabase(userId, profile);
-
   return profile.allergies;
 }
 
 /**
- * ล้างข้อมูลสารก่อภูมิแพ้ของผู้ใช้ (ทั้งหมด หรือเฉพาะรายการ โดยยังคงจำชื่อน้องไว้)
- * @param {string} userId
- * @param {string|null} [specificAllergen]
- * @returns {string[]} รายการที่เหลือ
+ * ล้างข้อมูลสารก่อภูมิแพ้ของผู้ใช้ (ทั้งหมด หรือเฉพาะรายการ โดยยังคงจำรายชื่อน้องทุกตัวไว้)
  */
-function clearUserAllergies(userId, specificAllergen = null) {
+function clearUserAllergies(userId, specificAllergen = null, specificPetName = null) {
   const profiles = loadProfiles();
-  if (!profiles[userId]) {
-    return [];
-  }
+  if (!profiles[userId]) return [];
   const profile = normalizeProfileEntry(profiles[userId]);
 
-  if (!specificAllergen) {
-    profile.allergies = [];
+  const filterFn = list =>
+    !specificAllergen
+      ? []
+      : list.filter(a => a.toLowerCase() !== specificAllergen.trim().toLowerCase());
+
+  if (specificPetName && profile.pets.length > 0) {
+    const pet = profile.pets.find(p => p.name.toLowerCase() === specificPetName.toLowerCase());
+    if (pet) pet.allergies = filterFn(pet.allergies);
   } else {
-    profile.allergies = profile.allergies.filter(
-      a => a.toLowerCase() !== specificAllergen.trim().toLowerCase()
-    );
+    for (const pet of profile.pets) {
+      pet.allergies = filterFn(pet.allergies);
+    }
+    profile.allergies = filterFn(profile.allergies);
   }
 
-  profile.updatedAt = new Date().toISOString();
-  profiles[userId] = profile;
+  const normalized = normalizeProfileEntry({
+    pets: profile.pets,
+    allergies: profile.pets.length > 0 ? [] : profile.allergies,
+    updatedAt: new Date().toISOString()
+  });
+  profiles[userId] = normalized;
   saveProfiles(profiles);
-  syncProfileToSupabase(userId, profile);
-  return profile.allergies;
+  syncProfileToSupabase(userId, normalized);
+  return normalized.allergies;
 }
 
 /**
- * ล้างชื่อสัตว์เลี้ยง หรือล้างโปรไฟล์ทั้งหมดของผู้ใช้
- * @param {string} userId
- * @param {boolean} [clearAll=false] - หาก true จะล้างทั้งชื่อ ชนิดสัตว์ และประวัติแพ้ทั้งหมด
+ * ล้างชื่อสัตว์เลี้ยง (เฉพาะตัว หรือทั้งหมด) หรือล้างโปรไฟล์ทั้งหมดของผู้ใช้
  */
-function clearUserPetProfile(userId, clearAll = false) {
+function clearUserPetProfile(userId, clearAll = false, specificPetName = null) {
   const profiles = loadProfiles();
   if (!profiles[userId]) return;
   const profile = normalizeProfileEntry(profiles[userId]);
-  profile.petName = null;
-  profile.petType = null;
+
+  if (specificPetName) {
+    profile.pets = profile.pets.filter(p => p.name.toLowerCase() !== specificPetName.trim().toLowerCase());
+  } else {
+    profile.pets = [];
+    profile.petName = null;
+    profile.petType = null;
+  }
+
   if (clearAll) {
     profile.allergies = [];
   }
-  profile.updatedAt = new Date().toISOString();
-  profiles[userId] = profile;
+
+  const normalized = normalizeProfileEntry({
+    pets: profile.pets,
+    allergies: clearAll ? [] : profile.allergies,
+    updatedAt: new Date().toISOString()
+  });
+  profiles[userId] = normalized;
   saveProfiles(profiles);
-  syncProfileToSupabase(userId, profile);
+  syncProfileToSupabase(userId, normalized);
 }
 
-/**
- * ทำความสะอาดชื่อสัตว์เลี้ยงที่สกัดได้จากประโยค
- * @param {string} rawName
- * @returns {string|null}
- */
 function cleanExtractedPetName(rawName) {
   if (!rawName) return null;
   let cleaned = String(rawName)
     .replace(/["'“”‘’()[\]]/g, '')
-    .replace(/(?:[\s]+(?:ครับ|ค่ะ|คะ|นะ|นะครับ|นะคะ|จ้า|จ้ะ|จ๋า|ฮะ|เน้อ)|(?:ครับ|ค่ะ|นะครับ|นะคะ))+$/i, '')
+    .replace(/(?:[\s]+(?:ครับ|ค่ะ|คะ|นะ|นะครับ|นะคะ|จ้า|จ้ะ|จ๋า|ฮะ|เน้อ|เอง)|(?:ครับ|ค่ะ|นะครับ|นะคะ))+$/i, '')
     .trim();
 
-  // หากผู้ใช้พิมพ์ว่า "แมวชื่อน้องส้มจี๊ด" ให้ตัดคำนำหน้า "น้อง" ออกเหลือ "ส้มจี๊ด" เพื่อไม่ให้ซ้ำเป็น น้อง "น้องส้มจี๊ด"
   cleaned = cleaned.replace(/^น้อง\s*(?=.{2,})/, '').trim();
 
   if (!cleaned || cleaned.length > 25) return null;
-  const invalidWords = ['อะไร', 'ไหน', 'ไหม', 'มั้ย', 'ป่าว', 'แพ้', 'หมา', 'แมว', 'สุนัข', 'น้อง'];
+  const invalidWords = ['อะไร', 'ไหน', 'ไหม', 'มั้ย', 'ป่าว', 'แพ้', 'หมา', 'แมว', 'สุนัข', 'น้อง', 'กี่ตัว'];
   if (invalidWords.includes(cleaned.toLowerCase())) return null;
 
   return cleaned;
 }
 
 /**
- * สกัดรายชื่อสารก่อภูมิแพ้จากประโยค เช่น "น้องแพ้ไก่กับนมครับ" -> ["ไก่", "นม"]
- * @param {string} rawAllergenPart
- * @returns {string[]}
+ * รองรับการตั้งชื่อพร้อมกันหลายตัวในประโยคเดียว เช่น "แมวผมชื่อเดนนิสกับส้มจี๊ด"
  */
+function parsePetNamesFromText(rawNameCandidate) {
+  if (!rawNameCandidate) return [];
+  const parts = String(rawNameCandidate)
+    .split(/(?:แล้วก็|และ|กับ|,|\/)/)
+    .map(part => cleanExtractedPetName(part))
+    .filter(Boolean);
+  return uniqueStrings(parts);
+}
+
 function parseAllergensFromText(rawAllergenPart) {
   const cleaned = rawAllergenPart
     .replace(/(?:ครับ|ค่ะ|คะ|นะ|นะครับ|นะคะ|จ้า|ด้วย|มาก|หนักมาก|เลย|นิดหน่อย)/g, ' ')
     .trim();
 
-  // แยกคำด้วยตัวเชื่อม เช่น "กับ", "และ", "แล้วก็", ",", "/" หรือช่องว่าง
   const parts = cleaned
     .split(/(?:แล้วก็|และ|กับ|,|\/|\s+)/)
     .map(s => s.trim().replace(/^แพ้/, '').trim())
@@ -370,11 +495,19 @@ function getPetTypeLabel(petType) {
   return 'น้อง';
 }
 
+function formatMultiPetSummary(pets) {
+  return pets
+    .map((p, idx) => {
+      const tLabel = getPetTypeLabel(p.type);
+      const algStr =
+        p.allergies.length > 0 ? `แพ้: ${p.allergies.map(a => `[${a}]`).join(', ')}` : 'ไม่มีประวัติแพ้อาหาร';
+      return `${idx + 1}. ${tLabel} "${p.name}" — ${algStr}`;
+    })
+    .join('\n');
+}
+
 /**
- * ตรวจสอบและจัดการคำสั่งเกี่ยวกับโปรไฟล์สัตว์เลี้ยง (ชื่อน้อง + ประวัติแพ้อาหาร)
- * @param {string} text - ข้อความที่ผู้ใช้พิมพ์
- * @param {string} userId - LINE User ID
- * @returns {object|null} LINE Message Object หากเป็นคำสั่งจัดการโปรไฟล์/ภูมิแพ้ หรือ null หากเป็นข้อความทั่วไป
+ * ตรวจสอบและจัดการคำสั่งเกี่ยวกับโปรไฟล์สัตว์เลี้ยง (จำชื่อน้องได้หลายตัว + ประวัติแพ้อาหาร)
  */
 function handleAllergyCommand(text, userId) {
   if (!text || !userId) return null;
@@ -382,6 +515,7 @@ function handleAllergyCommand(text, userId) {
   const lower = trimmed.toLowerCase();
   const currentProfile = getUserProfile(userId);
   const detectedType = detectPetType(trimmed);
+  const mentionedPet = findMentionedPet(trimmed, currentProfile);
 
   // 1. คำสั่งล้างโปรไฟล์ทั้งหมด หรือลบชื่อน้อง
   const resetAllProfilePatterns = [
@@ -395,20 +529,31 @@ function handleAllergyCommand(text, userId) {
     clearUserPetProfile(userId, true);
     return {
       type: 'text',
-      text: 'รีเซ็ตโปรไฟล์ทั้งหมด (ทั้งชื่อน้องและประวัติการแพ้อาหาร) ให้เรียบร้อยแล้วครับ หากต้องการตั้งค่าใหม่ พิมพ์บอกได้เลยนะ เช่น "แมวชื่อส้มจี๊ด แพ้ไก่" ครับ'
+      text: 'รีเซ็ตโปรไฟล์ทั้งหมด (ทั้งรายชื่อน้องและประวัติการแพ้อาหาร) ให้เรียบร้อยแล้วครับ หากต้องการตั้งค่าใหม่ พิมพ์บอกได้เลยนะ เช่น "แมวผมชื่อเดนนิส แพ้ไก่" ครับ'
     };
   }
 
-  const clearNamePatterns = ['ลบชื่อแมว', 'ลบชื่อหมา', 'ลบชื่อน้อง', 'ล้างชื่อแมว', 'ล้างชื่อหมา', 'ล้างชื่อน้อง'];
-  if (clearNamePatterns.some(p => lower.includes(p))) {
-    clearUserPetProfile(userId, false);
-    return {
-      type: 'text',
-      text: 'ลบชื่อน้องออกจากระบบให้เรียบร้อยแล้วครับ ถ้าต้องการตั้งชื่อใหม่ พิมพ์บอกได้เลยนะ เช่น "แมวชื่อส้มจี๊ด" ครับ'
-    };
+  // ลบสัตว์เลี้ยงเฉพาะตัว เช่น "ลบชื่อเดนนิส" หรือลบทั้งหมด เช่น "ลบชื่อแมว"
+  const removePetMatch = trimmed.match(/^(?:ลบชื่อ|ล้างชื่อ|ลบโปรไฟล์)[\s]*(.+)$/i);
+  if (removePetMatch) {
+    const targetRaw = cleanExtractedPetName(removePetMatch[1]);
+    if (targetRaw && currentProfile.pets.some(p => p.name.toLowerCase() === targetRaw.toLowerCase())) {
+      clearUserPetProfile(userId, false, targetRaw);
+      return {
+        type: 'text',
+        text: `ลบข้อมูลของน้อง "${targetRaw}" ออกจากระบบเรียบร้อยแล้วครับ`
+      };
+    }
+    if (['แมว', 'หมา', 'สุนัข', 'น้อง'].some(w => removePetMatch[1].includes(w))) {
+      clearUserPetProfile(userId, false);
+      return {
+        type: 'text',
+        text: 'ลบรายชื่อน้องออกจากระบบให้เรียบร้อยแล้วครับ ถ้าต้องการตั้งชื่อใหม่ พิมพ์บอกได้เลยนะ เช่น "แมวผมชื่อเดนนิส" ครับ'
+      };
+    }
   }
 
-  // 2. คำสั่งล้างประวัติการแพ้ทั้งหมด (ยังคงจำชื่อน้องไว้)
+  // 2. คำสั่งล้างประวัติการแพ้ทั้งหมด (ยังคงจำชื่อน้องทุกตัวไว้)
   const clearPatterns = [
     'ล้างข้อมูลแพ้',
     'ลบข้อมูลแพ้',
@@ -419,8 +564,12 @@ function handleAllergyCommand(text, userId) {
     'ยกเลิกประวัติแพ้'
   ];
   if (clearPatterns.some(p => lower.includes(p))) {
-    clearUserAllergies(userId);
-    const nameCall = currentProfile.petName ? `ของน้อง "${currentProfile.petName}" ` : 'ของน้อง';
+    clearUserAllergies(userId, null, mentionedPet ? mentionedPet.name : null);
+    const nameCall = mentionedPet
+      ? `ของน้อง "${mentionedPet.name}" `
+      : currentProfile.petName
+      ? `ของน้อง "${currentProfile.petName}" `
+      : 'ของน้อง';
     return {
       type: 'text',
       text: pickNaturalText([
@@ -431,19 +580,25 @@ function handleAllergyCommand(text, userId) {
   }
 
   // 3. คำสั่งลบเฉพาะบางรายการ เช่น "ยกเลิกแพ้ไก่", "ลบแพ้นม"
-  const escapedCurrentName = currentProfile.petName ? escapeRegExp(currentProfile.petName) : null;
-  const removePrefixPattern = escapedCurrentName
-    ? `^(?:ยกเลิก|ลบ|เอาออก)[\\s]*(?:ว่า)?(?:น้อง|${escapedCurrentName})?แพ้(.+)$`
-    : '^(?:ยกเลิก|ลบ|เอาออก)[\\s]*(?:ว่า)?(?:น้อง)?แพ้(.+)$';
-  const removeSpecificMatch = trimmed.match(new RegExp(removePrefixPattern, 'i'));
+  const allPetNamesPattern =
+    currentProfile.pets.length > 0
+      ? `|(?:น้อง)?(?:${currentProfile.pets.map(p => escapeRegExp(p.name)).join('|')})`
+      : '';
+  const removeSpecificMatch = trimmed.match(
+    new RegExp(`^(?:ยกเลิก|ลบ|เอาออก)[\\s]*(?:ว่า)?(?:น้อง${allPetNamesPattern})?[\\s]*แพ้(.+)$`, 'i')
+  );
   if (removeSpecificMatch) {
     const target = removeSpecificMatch[1].replace(/(?:ครับ|ค่ะ|คะ|ออก)/g, '').trim();
-    const remaining = clearUserAllergies(userId, target);
+    const remaining = clearUserAllergies(userId, target, mentionedPet ? mentionedPet.name : null);
     const remainText =
       remaining.length > 0
         ? `รายการที่ยังจำไว้อยู่ตอนนี้คือ: ${remaining.map(a => `"${a}"`).join(', ')} ครับ`
         : 'ตอนนี้ไม่มีรายการแพ้อาหารที่บันทึกไว้แล้วครับ';
-    const nameLabel = currentProfile.petName ? `น้อง "${currentProfile.petName}"` : 'น้อง';
+    const nameLabel = mentionedPet
+      ? `น้อง "${mentionedPet.name}"`
+      : currentProfile.petName
+      ? `น้อง "${currentProfile.petName}"`
+      : 'น้อง';
 
     return {
       type: 'text',
@@ -451,12 +606,22 @@ function handleAllergyCommand(text, userId) {
     };
   }
 
-  // 4. คำสั่งถามชื่อน้อง เช่น "แมวชื่ออะไร", "น้องชื่ออะไร", "จำชื่อแมวได้ไหม", "แมวชื่ออะไรแล้วแพ้อะไร"
+  // 4. คำสั่งถามชื่อน้อง รองรับทุกคำพูด เช่น "แมวผมชื่ออะไร", "แมวของผมชื่ออะไร", "ที่บ้านมีแมวชื่ออะไรบ้าง", "จำชื่อแมวผมได้ไหม"
+  const hasFoodVerbBeforeNameQuestion =
+    /(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|น้อง)[^?!]{0,15}กิน[^?!]{0,15}ชื่อ/.test(lower);
+
   const isAskingName =
-    /(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|สัตว์เลี้ยง|น้อง)(?:ของ?(?:ผม|เรา|หนู|เค้า|ฉัน)|ที่บ้าน)?[\s]*ชื่อ(?:ว่า)?อะไร/.test(lower) ||
-    /ชื่อ(?:ของ)?(?:น้องหมา|น้องแมว|หมา|สุนัข|แมว|น้อง)[\s]*(?:คือ)?อะไร/.test(lower) ||
-    /จำ(?:ได้ไหมว่า)?[\s]*ชื่อ(?:น้องหมา|น้องแมว|หมา|สุนัข|แมว|น้อง)/.test(lower) ||
-    /จำชื่อ(?:น้องหมา|น้องแมว|หมา|สุนัข|แมว|น้อง)(?:ของ?(?:ผม|เรา|หนู|เค้า|ฉัน))?ได้(?:ไหม|มั้ย|ป่าว|หรือเปล่า)/.test(lower);
+    !hasFoodVerbBeforeNameQuestion &&
+    (/(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|เจ้าเหมียว|เจ้านาย|สัตว์เลี้ยง|หมา|สุนัข|แมว|น้อง)[^?!]{0,25}ชื่อ(?:เล่น)?(?:ว่า|คือ)?อะไร/.test(
+      lower
+    ) ||
+      /ชื่อ(?:ของ)?(?:น้องหมา|น้องแมว|หมา|สุนัข|แมว|สัตว์เลี้ยง|น้อง)[^?!]{0,15}(?:คือ|ว่า)?อะไร/.test(lower) ||
+      /จำ(?:ชื่อ)?[^?!]{0,20}(?:น้องหมา|น้องแมว|หมา|สุนัข|แมว|สัตว์เลี้ยง|น้อง)[^?!]{0,15}ได้(?:ไหม|มั้ย|ป่าว|หรือเปล่า)/.test(
+        lower
+      ) ||
+      /(?:ผม|เรา|หนู|ฉัน|เค้า|ที่บ้าน)[\s]*(?:มี|เลี้ยง)[\s]*(?:น้องหมา|น้องแมว|หมา|สุนัข|แมว|สัตว์เลี้ยง|น้อง)[\s]*(?:กี่ตัว|อะไรบ้าง|ชื่ออะไร)/.test(
+        lower
+      ));
 
   const viewPatterns = [
     'เช็คประวัติแพ้',
@@ -476,16 +641,16 @@ function handleAllergyCommand(text, userId) {
   ];
   const isAskingAllergyOrProfile =
     viewPatterns.some(p => lower.includes(p)) ||
-    /(?:แมว|หมา|สุนัข|น้อง)[\s]*(?:แพ้อะไร)/.test(lower) ||
-    (escapedCurrentName && new RegExp(`(?:น้อง)?${escapedCurrentName}[\\s]*แพ้อะไร`, 'i').test(trimmed));
+    /(?:แมว|หมา|สุนัข|น้อง)[^?!]{0,15}แพ้อะไร/.test(lower) ||
+    Boolean(mentionedPet && /แพ้อะไร/.test(lower));
 
-  // กรณีถามชื่อน้องอย่างเดียว (ไม่ได้ถามเรื่องแพ้พ่วงมาด้วย)
+  // กรณีถามชื่อน้องอย่างเดียว (เช่น "แมวผมชื่ออะไร", "ที่บ้านมีแมวชื่ออะไรบ้าง")
   if (isAskingName && !isAskingAllergyOrProfile && !lower.includes('แพ้')) {
-    if (!currentProfile.petName) {
+    if (currentProfile.pets.length === 0) {
       return {
         type: 'text',
         text:
-          'ตอนนี้คุณยังไม่ได้บอกชื่อน้องให้ผมจำไว้เลยครับ\n\nพิมพ์บอกชื่อพร้อมสิ่งที่แพ้ไว้ได้เลยนะ เช่น:\n• "แมวชื่อส้มจี๊ด"\n• "แมวชื่อส้มจี๊ด แพ้ไก่กับนม"',
+          'ตอนนี้คุณยังไม่ได้บอกชื่อน้องให้ผมจำไว้เลยครับ\n\nพิมพ์บอกชื่อพร้อมสิ่งที่แพ้ไว้ได้เลยนะ (จำได้หลายตัวเลยครับ) เช่น:\n• "แมวผมชื่อเดนนิส"\n• "แมวชื่อส้มจี๊ด แพ้ไก่"\n• "แมวอีกตัวชื่อถุงทอง แพ้ปลา"',
         quickReply: {
           items: [
             {
@@ -497,15 +662,33 @@ function handleAllergyCommand(text, userId) {
       };
     }
 
-    const typeLabel = getPetTypeLabel(currentProfile.petType);
-    const allergyLine =
-      currentProfile.allergies.length > 0
-        ? `\nแพ้อาหาร: ${currentProfile.allergies.map(a => `[${a}]`).join(', ')}`
-        : '\n(ยังไม่มีประวัติแพ้อาหารที่บันทึกไว้)';
+    if (currentProfile.pets.length === 1) {
+      const onlyPet = currentProfile.pets[0];
+      const typeLabel = getPetTypeLabel(onlyPet.type);
+      const allergyLine =
+        onlyPet.allergies.length > 0
+          ? `\nแพ้อาหาร: ${onlyPet.allergies.map(a => `[${a}]`).join(', ')}`
+          : '\n(ยังไม่มีประวัติแพ้อาหารที่บันทึกไว้)';
+
+      return {
+        type: 'text',
+        text: `จำได้แน่นอนครับ! ${typeLabel}ของคุณชื่อ "${onlyPet.name}" ครับ${allergyLine}`,
+        quickReply: {
+          items: [
+            {
+              type: 'action',
+              action: { type: 'message', label: 'ดูโปรไฟล์น้อง', text: 'โปรไฟล์น้อง' }
+            }
+          ]
+        }
+      };
+    }
 
     return {
       type: 'text',
-      text: `จำได้แน่นอนครับ! ${typeLabel}ของคุณชื่อ "${currentProfile.petName}" ครับ${allergyLine}`,
+      text: `จำได้ครบทุกตัวเลยครับ! ตอนนี้คุณบันทึกน้องไว้ทั้งหมด ${currentProfile.pets.length} ตัว:\n${formatMultiPetSummary(
+        currentProfile.pets
+      )}`,
       quickReply: {
         items: [
           {
@@ -517,14 +700,56 @@ function handleAllergyCommand(text, userId) {
     };
   }
 
-  // 5. คำสั่งขอดูโปรไฟล์น้อง / ประวัติการแพ้ปัจจุบัน (รวมถึงกรณีถามควบ "แมวชื่ออะไรแล้วแพ้อะไร")
+  // 5. คำสั่งขอดูโปรไฟล์น้อง / ประวัติการแพ้ปัจจุบัน (รวมกรณีถามควบ "แมวผมชื่ออะไรแล้วแพ้อะไร")
   if (isAskingAllergyOrProfile || (isAskingName && lower.includes('แพ้'))) {
+    // ถ้าระบุถามเฉพาะตัว เช่น "เดนนิสแพ้อะไรบ้าง"
+    if (mentionedPet && currentProfile.pets.length > 1) {
+      const tLabel = getPetTypeLabel(mentionedPet.type);
+      if (mentionedPet.allergies.length === 0) {
+        return {
+          type: 'text',
+          text: `โปรไฟล์${tLabel}ชื่อ "${mentionedPet.name}"\nตอนนี้ยังไม่มีบันทึกประวัติการแพ้อาหารของน้องเลยครับ\n\nถ้าน้อง "${mentionedPet.name}" แพ้อะไร พิมพ์บอกเช่น "${mentionedPet.name}แพ้ไก่" ได้เลยนะครับ`
+        };
+      }
+      return {
+        type: 'text',
+        text: `โปรไฟล์${tLabel}ชื่อ "${mentionedPet.name}"\nประวัติการแพ้อาหารของน้องที่ผมจำไว้ตอนนี้:\nแพ้: ${mentionedPet.allergies
+          .map(a => `[${a}]`)
+          .join(', ')}`
+      };
+    }
+
+    // กรณีเลี้ยงหลายตัว แสดงสรุปรายตัวชัดเจน
+    if (currentProfile.pets.length > 1) {
+      const hasAnyAllergy = currentProfile.allergies.length > 0;
+      const summaryLines = formatMultiPetSummary(currentProfile.pets);
+      const statusHeader = hasAnyAllergy
+        ? `ประวัติการแพ้อาหารของน้องที่ผมจำไว้ตอนนี้ (${currentProfile.pets.length} ตัว):\n${summaryLines}`
+        : `โปรไฟล์สัตว์เลี้ยงของคุณ (${currentProfile.pets.length} ตัว):\n${summaryLines}\n\nตอนนี้ยังไม่มีบันทึกประวัติการแพ้อาหารของน้องเลยครับ`;
+
+      return {
+        type: 'text',
+        text: `${statusHeader}\n\nเวลาเช็คอาหาร คุณพิมพ์ชื่อน้องนำหน้าได้ เช่น "${currentProfile.pets[0].name}กินอกไก่ต้มได้ไหม" หรือพิมพ์ชื่ออาหารเฉยๆ เพื่อให้ผมเช็คให้ครบทุกตัวได้เลยครับ`,
+        quickReply: hasAnyAllergy
+          ? {
+              items: [
+                {
+                  type: 'action',
+                  action: { type: 'message', label: 'ล้างข้อมูลแพ้ทั้งหมด', text: 'ล้างข้อมูลแพ้' }
+                }
+              ]
+            }
+          : undefined
+      };
+    }
+
+    // กรณีมีตัวเดียว หรือยังไม่ได้ตั้งชื่อ
     const { petName, petType, allergies } = currentProfile;
     const typeLabel = getPetTypeLabel(petType);
     const headerLine = petName
       ? `โปรไฟล์${typeLabel}ชื่อ "${petName}"\n`
       : isAskingName
-      ? 'ชื่อน้อง: (ยังไม่ได้ตั้งชื่อ — พิมพ์บอกเช่น "แมวชื่อส้มจี๊ด" ได้เลยครับ)\n'
+      ? 'ชื่อน้อง: (ยังไม่ได้ตั้งชื่อ — พิมพ์บอกเช่น "แมวผมชื่อเดนนิส" ได้เลยครับ)\n'
       : '';
     const callName = petName ? `น้อง "${petName}"` : 'น้อง';
 
@@ -532,7 +757,7 @@ function handleAllergyCommand(text, userId) {
       const examplePrefix = petName || 'น้อง';
       return {
         type: 'text',
-        text: `${headerLine}ตอนนี้ยังไม่มีบันทึกประวัติการแพ้อาหารของน้องเลยครับ\n\nถ้า${callName}แพ้อะไร พิมพ์บอกผมไว้ได้เลยนะ เช่น:\n• "${examplePrefix}แพ้ไก่"\n• "แพ้นม"\n• "แมวชื่อส้มจี๊ด แพ้ปลา"\nเวลาเช็คอาหารครั้งต่อไป ผมจะคอยเตือนเป็นพิเศษให้ครับ`
+        text: `${headerLine}ตอนนี้ยังไม่มีบันทึกประวัติการแพ้อาหารของน้องเลยครับ\n\nถ้า${callName}แพ้อะไร พิมพ์บอกผมไว้ได้เลยนะ เช่น:\n• "${examplePrefix}แพ้ไก่"\n• "แพ้นม"\n• "แมวผมชื่อเดนนิส แพ้ปลา"\nเวลาเช็คอาหารครั้งต่อไป ผมจะคอยเตือนเป็นพิเศษให้ครับ`
       };
     }
 
@@ -554,18 +779,41 @@ function handleAllergyCommand(text, userId) {
     };
   }
 
-  // ระวังไม่ให้ชนกับประโยคคำถามทั่วไป เช่น "หมากินไก่แล้วแพ้ไหม", "แมวชื่ออะไรกินปลาได้ไหม"
+  // ระวังไม่ให้ชนกับประโยคคำถามทั่วไป เช่น "หมากินไก่แล้วแพ้ไหม"
   if (/(?:ไหม|มั้ย|ป่าว|หรือเปล่า|ยังไง|อย่างไร|ทำไง|อะไร)/.test(lower)) {
     return null;
   }
 
-  // 6. คำสั่งตั้งชื่อสัตว์เลี้ยง (รองรับทั้งบอกแค่ชื่อ เช่น "แมวชื่อส้มจี๊ด" และบอกพร้อมสิ่งที่แพ้ เช่น "แมวชื่อส้มจี๊ด แพ้ไก่กับนม")
+  // 6a. คำสั่งเปลี่ยนชื่อตัวเดิม เช่น "เปลี่ยนชื่อเดนนิสเป็นลัคกี้" หรือ "เปลี่ยนชื่อแมวเป็นส้มจี๊ด"
+  const renameMatch = trimmed.match(/^(?:เปลี่ยนชื่อ|แก้ชื่อ)[\s]*(.+?)[\s]*(?:เป็น|ว่า)[\s]+(.+)$/i);
+  if (renameMatch) {
+    const oldTargetRaw = cleanExtractedPetName(renameMatch[1]);
+    const newName = cleanExtractedPetName(renameMatch[2]);
+    if (newName) {
+      const oldNameToReplace =
+        oldTargetRaw && currentProfile.pets.some(p => p.name.toLowerCase() === oldTargetRaw.toLowerCase())
+          ? oldTargetRaw
+          : currentProfile.petName;
+      const updated = upsertUserPet(userId, {
+        petName: newName,
+        petType: detectedType || currentProfile.petType,
+        replaceOldName: oldNameToReplace
+      });
+      return {
+        type: 'text',
+        text: `อัปเดตชื่อน้องเป็น "${newName}" เรียบร้อยแล้วครับ! (ตอนนี้จำไว้ทั้งหมด ${updated.pets.length} ตัว)`
+      };
+    }
+  }
+
+  // 6b. คำสั่งบอกชื่อสัตว์เลี้ยง รองรับทั้งตัวแรก ตัวถัดไป หรือบอกหลายตัวพร้อมกัน
+  // เช่น "แมวผมชื่อเดนนิส", "แมวของผมชื่อเดนนิส", "ผมมีแมวชื่อเดนนิสกับส้มจี๊ด", "แมวอีกตัวชื่อถุงทอง แพ้ปลา"
   const setNameMatch =
     trimmed.match(
-      /^(?:จำไว้ว่า|จำว่า|บันทึกว่า|ตั้งค่าว่า|ตั้งชื่อ|เปลี่ยนชื่อ)?[\s]*(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|สัตว์เลี้ยง|เจ้านาย|น้อง)(?:ของ?(?:ผม|เรา|หนู|เค้า|ฉัน)|ที่บ้าน)?[\s]*(?:ชื่อ(?:ว่า|เล่นว่า)?|เป็นชื่อ)[\s]*(.+)$/i
+      /^(?:จำไว้ว่า|จำว่า|บันทึกว่า|ตั้งค่าว่า|ตั้งชื่อ|ผมบอก(?:ไว้)?ว่า|(?:ผม|เรา|ฉัน|หนู|เค้า|พี่|ที่บ้าน|บ้านผม|บ้านเรา)?[\s]*(?:มี|เลี้ยง))?[\s]*(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|เจ้าเหมียว|เจ้านาย|สัตว์เลี้ยง|หมา|สุนัข|แมว|น้อง)(?:(?!(?:กิน|แพ้|อ้วก|ชัก|ซึม|หนัก))[^?!]){0,20}?ชื่อ(?:เล่น)?(?:ว่า)?[\s]*(.+)$/i
     ) ||
     trimmed.match(
-      /^(?:ตั้งชื่อ|เปลี่ยนชื่อ)[\s]*(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|น้อง)?[\s]*(?:ว่า|เป็น)?[\s]+(.+)$/i
+      /^(?:ตั้งชื่อ)[\s]*(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|น้อง)?[\s]*(?:ว่า|เป็น)?[\s]+(.+)$/i
     );
 
   if (setNameMatch) {
@@ -575,7 +823,6 @@ function handleAllergyCommand(text, userId) {
     let nameCandidate = rawTail;
     let extractedAllergens = [];
 
-    // ตรวจดูว่ามีการบอกสิ่งที่แพ้พ่วงท้ายมาในประโยคเดียวกันหรือไม่ เช่น "ส้มจี๊ด แพ้ไก่กับนม" หรือ "ส้มจี๊ดแล้วก็แพ้ไก่"
     if (!hasNegatedAllergy) {
       const comboMatch = rawTail.match(
         /^(.+?)(?:[\s,]+|(?:แล้วก็|และ|แถม|ส่วน|โดยที่)[\s]*)(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|น้อง|เค้า|เขา)?[\s]*แพ้(?:อาหาร)?[\s]*(.+)$/i
@@ -585,26 +832,37 @@ function handleAllergyCommand(text, userId) {
         extractedAllergens = parseAllergensFromText(comboMatch[2].trim());
       }
     } else {
-      // กรณีพูดว่า "แมวชื่อส้มจี๊ด ไม่แพ้อะไร" ให้ตัดส่วนท้ายออกก่อนเก็บชื่อ
       nameCandidate = rawTail
         .replace(/(?:[\s,]+|(?:แล้วก็|และ|ส่วน)[\s]*)(?:น้อง|แมว|หมา)?(?:ไม่|ไม่ได้)[\s]*แพ้.*$/i, '')
         .trim();
     }
 
-    const cleanedName = cleanExtractedPetName(nameCandidate);
-    if (cleanedName) {
-      const updatedProfile = setUserPetProfile(userId, {
-        petName: cleanedName,
-        petType: detectedType || currentProfile.petType
-      });
-      const typeLabel = getPetTypeLabel(updatedProfile.petType);
+    const parsedNames = parsePetNamesFromText(nameCandidate);
+    if (parsedNames.length > 0) {
+      let updatedProfile = currentProfile;
+      for (const pName of parsedNames) {
+        updatedProfile = upsertUserPet(userId, {
+          petName: pName,
+          petType: detectedType || (parsedNames.length === 1 ? currentProfile.petType : null),
+          allergiesToAdd: extractedAllergens
+        });
+      }
+
+      const typeLabel = getPetTypeLabel(detectedType || updatedProfile.petType);
+      const namesLabel = parsedNames.map(n => `"${n}"`).join(', ');
+      const totalPetsNote =
+        updatedProfile.pets.length > 1
+          ? `\n(รวมสัตว์เลี้ยงที่จำไว้ในบ้านตอนนี้ ${updatedProfile.pets.length} ตัว: ${updatedProfile.pets
+              .map(p => `"${p.name}"`)
+              .join(', ')})`
+          : '';
 
       if (extractedAllergens.length > 0) {
-        const updatedAllergies = addUserAllergies(userId, extractedAllergens, updatedProfile.petType);
-        const allListStr = updatedAllergies.map(a => `[${a}]`).join(', ');
+        const targetPetObj = updatedProfile.pets[updatedProfile.pets.length - 1];
+        const allListStr = targetPetObj.allergies.map(a => `[${a}]`).join(', ');
         return {
           type: 'text',
-          text: `จำไว้เรียบร้อยแล้วครับ!\n• ชื่อ${typeLabel}: "${cleanedName}"\n• แพ้อาหาร: ${allListStr}\n\nต่อไปเวลาเช็คอาหาร ผมจะช่วยระวังส่วนผสมเหล่านี้ให้น้อง "${cleanedName}" เป็นพิเศษเลยนะครับ`,
+          text: `จำไว้เรียบร้อยแล้วครับ!\n• ชื่อ${typeLabel}: ${namesLabel}\n• แพ้อาหาร: ${allListStr}${totalPetsNote}\n\nต่อไปเวลาเช็คอาหาร ผมจะช่วยระวังส่วนผสมเหล่านี้ให้น้อง ${namesLabel} เป็นพิเศษเลยนะครับ`,
           quickReply: {
             items: [
               {
@@ -620,14 +878,9 @@ function handleAllergyCommand(text, userId) {
         };
       }
 
-      const existingAllergyNote =
-        updatedProfile.allergies.length > 0
-          ? `\n(ประวัติแพ้อาหารที่จำไว้อยู่: ${updatedProfile.allergies.map(a => `[${a}]`).join(', ')})`
-          : `\n\nถ้าน้อง "${cleanedName}" แพ้อาหารอะไร พิมพ์บอกเพิ่มได้เลยนะ เช่น "${cleanedName}แพ้ไก่" ครับ`;
-
       return {
         type: 'text',
-        text: `ยินดีที่ได้รู้จัก${typeLabel}ชื่อ "${cleanedName}" นะครับ! ผมจดจำชื่อน้องไว้เรียบร้อยแล้วครับ${existingAllergyNote}`,
+        text: `ยินดีที่ได้รู้จัก${typeLabel}ชื่อ ${namesLabel} นะครับ! ผมจดจำชื่อน้องไว้เรียบร้อยแล้วครับ${totalPetsNote}\n\nถ้าน้องแพ้อาหารอะไร พิมพ์บอกเพิ่มได้เลยนะ เช่น "${parsedNames[0]}แพ้ไก่" หรือเพิ่มน้องตัวอื่นพิมพ์ "แมวอีกตัวชื่อ..." ได้เลยครับ`,
         quickReply: {
           items: [
             {
@@ -641,26 +894,22 @@ function handleAllergyCommand(text, userId) {
   }
 
   // 7. กรณีพิมพ์มาแค่ "น้องแพ้" / "แมวแพ้" / "<ชื่อน้อง>แพ้" โดยไม่ได้ระบุชนิดอาหาร
-  const emptySubjectPattern = escapedCurrentName
-    ? `(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|น้อง|${escapedCurrentName})?`
-    : '(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|น้อง)?';
+  const emptySubjectPattern = `(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|น้อง${allPetNamesPattern})?`;
   if (
     new RegExp(
       `^(?:จำไว้ว่า|จำว่า|บันทึกว่า|ตั้งค่า|เพิ่ม)?[\\s]*${emptySubjectPattern}[\\s]*แพ้(?:อาหาร)?[\\s]*(?:ครับ|ค่ะ|คะ)?$`,
       'i'
     ).test(trimmed)
   ) {
-    const exampleSubject = currentProfile.petName || 'น้อง';
+    const exampleSubject = mentionedPet?.name || currentProfile.petName || 'น้อง';
     return {
       type: 'text',
       text: `น้องแพ้อาหารชนิดไหนครับ? พิมพ์บอกผมได้เลยนะ เช่น "${exampleSubject}แพ้ไก่", "แพ้นมวัว" หรือ "แพ้ไก่กับไข่" เดี๋ยวผมจดจำไว้เตือนเวลาเช็คอาหารให้ครับ`
     };
   }
 
-  // 8. คำสั่งบันทึกการแพ้อาหาร เช่น "น้องแพ้ไก่", "แมวแพ้นม", "<ชื่อน้อง>แพ้ปลา", หรือ "แมวแพ้ไก่ ชื่อส้มจี๊ด"
-  const addSubjectPattern = escapedCurrentName
-    ? `(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|น้อง|(?:น้อง)?${escapedCurrentName})?`
-    : '(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|น้อง)?';
+  // 8. คำสั่งบันทึกการแพ้อาหาร เช่น "น้องแพ้ไก่", "แมวผมแพ้นม", "เดนนิสแพ้ปลา", หรือ "แมวแพ้ไก่ ชื่อส้มจี๊ด"
+  const addSubjectPattern = `(?:(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|น้อง)(?:(?:ของ)?(?:ผม|เรา|หนู|เค้า|ฉัน)|ที่บ้าน)?${allPetNamesPattern})?`;
   const addMatch = trimmed.match(
     new RegExp(`^(?:จำไว้ว่า|จำว่า|บันทึกว่า|ตั้งค่า|เพิ่ม)?[\\s]*${addSubjectPattern}[\\s]*แพ้[\\s]*(.+)$`, 'i')
   );
@@ -669,7 +918,6 @@ function handleAllergyCommand(text, userId) {
     let rawPart = addMatch[1].trim();
     let reverseExtractedName = null;
 
-    // รองรับกรณีบอกสิ่งที่แพ้ก่อนแล้วตามด้วยชื่อ เช่น "แมวแพ้ไก่ ชื่อส้มจี๊ด"
     const reverseCombo = rawPart.match(
       /^(.+?)(?:[\s,]+|(?:แล้วก็|และ|ส่วน)[\s]*)(?:น้องหมา|น้องแมว|ลูกหมา|ลูกแมว|หมา|สุนัข|แมว|น้อง)?[\s]*ชื่อ(?:ว่า)?[\s]*(.+)$/i
     );
@@ -681,18 +929,13 @@ function handleAllergyCommand(text, userId) {
     const extracted = parseAllergensFromText(rawPart);
 
     if (extracted.length > 0) {
-      if (reverseExtractedName) {
-        setUserPetProfile(userId, {
-          petName: reverseExtractedName,
-          petType: detectedType || currentProfile.petType
-        });
-      }
-
-      const updatedAllergies = addUserAllergies(userId, extracted, detectedType);
+      const targetPetName = reverseExtractedName || (mentionedPet ? mentionedPet.name : null);
+      const updatedPetAllergies = addUserAllergies(userId, extracted, detectedType, targetPetName);
       const latestProfile = getUserProfile(userId);
-      const callName = latestProfile.petName ? `น้อง "${latestProfile.petName}"` : 'น้อง';
+      const activeName = targetPetName || latestProfile.petName;
+      const callName = activeName ? `น้อง "${activeName}"` : 'น้อง';
       const addedListStr = extracted.map(a => `"${a}"`).join(', ');
-      const allListStr = updatedAllergies.map(a => `[${a}]`).join(', ');
+      const allListStr = updatedPetAllergies.map(a => `[${a}]`).join(', ');
 
       return {
         type: 'text',
@@ -724,20 +967,44 @@ function handleAllergyCommand(text, userId) {
   return null;
 }
 
+function matchAllergensAgainstTargets(allergies, normalizedTargets) {
+  const triggered = [];
+  for (const userAllergen of allergies || []) {
+    const allergenLower = userAllergen.toLowerCase();
+    const expandTerms = NORMALIZED_SYNONYMS[allergenLower] || [allergenLower];
+    const isMatched = expandTerms.some(term =>
+      normalizedTargets.some(target => target.includes(term) || term.includes(target))
+    );
+    if (isMatched) {
+      triggered.push(userAllergen);
+    }
+  }
+  return triggered;
+}
+
 /**
- * ตรวจสอบว่าอาหารที่กำลังค้นหา มีส่วนผสมตรงกับประวัติการแพ้ของผู้ใช้หรือไม่ (Cross-check)
- * @param {string} userId - LINE User ID
- * @param {object|null} matchedFood - ข้อมูลอาหารจาก foods.json (ถ้ามี)
- * @param {object|null} aiResult - ข้อมูลผลวิเคราะห์จาก Gemini AI (ถ้ามี)
- * @returns {string[]} รายชื่อสารก่อภูมิแพ้ที่ตรวจพบว่าชนกับประวัติของน้อง
+ * ตรวจสอบว่าอาหารที่กำลังค้นหา ตรงกับประวัติการแพ้ของสัตว์เลี้ยงตัวที่ถาม (หรือตัวใดตัวหนึ่งในบ้าน) หรือไม่
+ * @param {string} userId
+ * @param {object|null} matchedFood
+ * @param {object|null} aiResult
+ * @param {string|null} [specificPetName] - หากระบุชื่อน้อง จะตรวจเฉพาะของน้องตัวนั้น
+ * @returns {string[]} รายชื่อสารก่อภูมิแพ้ที่ตรวจพบ
  */
-function checkAllergyConflict(userId, matchedFood = null, aiResult = null) {
-  const userAllergies = getUserAllergies(userId);
-  if (!userAllergies || userAllergies.length === 0) {
+function checkAllergyConflict(userId, matchedFood = null, aiResult = null, specificPetName = null) {
+  const profile = getUserProfile(userId);
+  let targetAllergies = profile.allergies;
+
+  if (specificPetName && profile.pets.length > 0) {
+    const pet = profile.pets.find(p => p.name.toLowerCase() === specificPetName.toLowerCase());
+    if (pet) {
+      targetAllergies = pet.allergies;
+    }
+  }
+
+  if (!targetAllergies || targetAllergies.length === 0) {
     return [];
   }
 
-  // รวบรวมคำทั้งหมดที่เกี่ยวข้องกับอาหารชิ้นนี้
   const foodTargets = [];
   if (matchedFood) {
     if (Array.isArray(matchedFood.allergens)) {
@@ -759,28 +1026,46 @@ function checkAllergyConflict(userId, matchedFood = null, aiResult = null) {
   }
 
   const normalizedTargets = foodTargets.map(t => t.toLowerCase());
-  const triggeredAllergies = [];
+  return matchAllergensAgainstTargets(targetAllergies, normalizedTargets);
+}
 
-  for (const userAllergen of userAllergies) {
-    const allergenLower = userAllergen.toLowerCase();
-    const expandTerms = NORMALIZED_SYNONYMS[allergenLower] || [allergenLower];
+/**
+ * คืนรายชื่อน้องๆ ที่แพ้อาหารชิ้นนี้ (กรณีเลี้ยงหลายตัวแต่ผู้ใช้ถามเช็คอาหารโดยไม่ได้ระบุชื่อตัวไหน)
+ */
+function getAffectedPetsForFood(userId, matchedFood = null, aiResult = null, filterPetType = null) {
+  const profile = getUserProfile(userId);
+  if (!profile.pets || profile.pets.length === 0) return [];
 
-    const isMatched = expandTerms.some(term =>
-      normalizedTargets.some(target => target.includes(term) || term.includes(target))
-    );
+  const foodTargets = [];
+  if (matchedFood) {
+    if (Array.isArray(matchedFood.allergens)) foodTargets.push(...matchedFood.allergens);
+    foodTargets.push(matchedFood.name);
+    if (Array.isArray(matchedFood.aliases)) foodTargets.push(...matchedFood.aliases);
+  }
+  if (aiResult) {
+    if (aiResult.extractedFoodName) foodTargets.push(aiResult.extractedFoodName);
+    if (Array.isArray(aiResult.suspectedIngredients)) foodTargets.push(...aiResult.suspectedIngredients);
+  }
+  const normalizedTargets = foodTargets.map(t => t.toLowerCase());
 
-    if (isMatched) {
-      triggeredAllergies.push(userAllergen);
+  const affected = [];
+  for (const pet of profile.pets) {
+    if (filterPetType && pet.type && pet.type !== filterPetType) continue;
+    const triggered = matchAllergensAgainstTargets(pet.allergies, normalizedTargets);
+    if (triggered.length > 0) {
+      affected.push({ name: pet.name, type: pet.type, triggered });
     }
   }
-
-  return triggeredAllergies;
+  return affected;
 }
 
 module.exports = {
   getUserProfile,
   setUserPetProfile,
+  upsertUserPet,
   clearUserPetProfile,
+  findMentionedPet,
+  getAffectedPetsForFood,
   getUserAllergies,
   addUserAllergies,
   clearUserAllergies,
